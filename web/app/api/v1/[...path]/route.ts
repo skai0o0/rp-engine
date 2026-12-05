@@ -77,7 +77,10 @@ function match(parts: string[], method: string) {
         (area === "turns" || area === "genre" || area === "acc" || area === "rename")) ||
       (parts.length === 4 && area === "acc" && name === "preview") ||
       (parts.length === 4 && area === "branches" && name === "switch") ||
-      (parts.length === 5 && area === "generations" && id.test(name) && action === "retry")
+      (parts.length === 5 &&
+        area === "generations" &&
+        id.test(name) &&
+        (action === "retry" || action === "cancel" || action === "edit"))
     );
   }
   return false;

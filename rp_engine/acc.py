@@ -720,6 +720,14 @@ def compile_acc_stage(
             if not entry.get("enabled", True):
                 rejected_trace.append({"id": eid, "actor_id": actor_id, "reason": "disabled"})
                 continue
+            if acc.get("mode") == "automatic" and entry.get("source", "user_extension") not in {
+                "preset",
+                "world_canon",
+            }:
+                rejected_trace.append(
+                    {"id": eid, "actor_id": actor_id, "reason": "automatic_mode_only_presets"}
+                )
+                continue
             if stage not in (entry.get("target_models") or []):
                 continue
             scope = entry.get("scope") or {}

@@ -107,7 +107,7 @@ export function LocationMapPanel({
         <span className="tag neutral">{worldMap.nodes.length} phòng</span>
       </header>
       <div className="inspector-body map-grid-wrap">
-        <svg className="map-svg" viewBox="0 0 280 160" role="img" aria-label="Sơ đồ vị trí">
+        <svg className="map-svg" viewBox="0 0 280 160" role="group" aria-label="Sơ đồ vị trí">
           {worldMap.edges.map((edge, idx) => {
             const a = coords.get(edge.from);
             const b = coords.get(edge.to);
@@ -127,8 +127,27 @@ export function LocationMapPanel({
           })}
           {worldMap.nodes.map((node) => {
             const pt = coords.get(node.id) ?? { x: 140, y: 80 };
+            const adjacentExit = exitsByDest.get(node.id);
+            const interactive = !node.current && Boolean(adjacentExit) && !locked;
             return (
-              <g key={node.id}>
+              <g
+                key={node.id}
+                className={interactive ? "map-svg-node interactive" : "map-svg-node"}
+                role={interactive ? "button" : undefined}
+                tabIndex={interactive ? 0 : undefined}
+                aria-label={interactive ? `Mở & đi tới ${node.name}` : undefined}
+                onClick={() => {
+                  if (interactive && adjacentExit) {
+                    onNavigate(adjacentExit.id, adjacentExit.door_id, adjacentExit.door_state);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (interactive && adjacentExit && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    onNavigate(adjacentExit.id, adjacentExit.door_id, adjacentExit.door_state);
+                  }
+                }}
+              >
                 <circle
                   cx={pt.x}
                   cy={pt.y}
@@ -199,7 +218,11 @@ export function RelationshipAndJournalPanel({
   presentation: PresentationView | null;
   showHud: boolean;
 }) {
+  const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   if (!presentation) return null;
+  const edges = presentation.relationships_graph.edges;
+  const selectedChar = presentation.characters.find((c) => c.id === selectedCharId) ?? null;
+
   return (
     <section className="panel" aria-labelledby="journal-panel-title">
       <header className="panel-header">
@@ -212,13 +235,54 @@ export function RelationshipAndJournalPanel({
       <div className="inspector-body inspector-stack">
         <div className="inspector-sub">
           <span className="sub-label">Đồ thị quan hệ</span>
+          {edges.length > 0 && (
+            <svg
+              className="rel-graph-svg"
+              viewBox="0 0 280 130"
+              role="img"
+              aria-label="Sơ đồ quan hệ trực quan"
+            >
+              {edges.map((edge, idx) => {
+                const y = Math.round(((idx + 1) / (edges.length + 1)) * 116) + 7;
+                return (
+                  <g key={edge.target}>
+                    <line
+                      x1="54"
+                      y1="65"
+                      x2="204"
+                      y2={y}
+                      stroke="var(--gold-dim)"
+                      strokeWidth="1.6"
+                    />
+                    <text x="129" y={Math.round((65 + y) / 2) - 4} textAnchor="middle" fill="var(--muted)" fontSize="8.5">
+                      {edge.label}
+                    </text>
+                    <circle cx="204" cy={y} r="10" fill="var(--surface)" stroke="var(--control-border)" strokeWidth="1.5" />
+                    <text x="218" y={y + 3} fill="var(--ink)" fontSize="10">
+                      {edge.target_name}
+                    </text>
+                  </g>
+                );
+              })}
+              <circle cx="54" cy="65" r="13" fill="var(--gold-surface)" stroke="var(--gold)" strokeWidth="2" />
+              <text x="54" y="68" textAnchor="middle" fill="var(--ink)" fontSize="9.5" fontWeight="600">
+                Bạn
+              </text>
+            </svg>
+          )}
           <div className="rel-graph">
-            {presentation.relationships_graph.edges.length > 0 ? (
-              presentation.relationships_graph.edges.map((edge) => (
+            {edges.length > 0 ? (
+              edges.map((edge) => (
                 <div key={edge.target} className="rel-edge-row">
-                  <span>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() =>
+                      setSelectedCharId((prev) => (prev === edge.target ? null : edge.target))
+                    }
+                  >
                     Bạn → <strong>{edge.target_name}</strong>
-                  </span>
+                  </button>
                   <span className="tag warm">
                     {edge.label}
                     {edge.metrics?.trust !== undefined ? ` · tin ${edge.metrics.trust.toFixed(2)}` : ""}
@@ -229,6 +293,24 @@ export function RelationshipAndJournalPanel({
               <p className="helper">Chưa gặp nhân vật nào trong cảnh hiện tại.</p>
             )}
           </div>
+          {selectedChar && (
+            <div className="profile-drawer" aria-label={`Hồ sơ ${selectedChar.name}`}>
+              <div className="field-top">
+                <strong>Hồ sơ: {selectedChar.name}</strong>
+                <button type="button" className="text-button" onClick={() => setSelectedCharId(null)}>
+                  Đóng
+                </button>
+              </div>
+              <span>
+                Vị trí: {selectedChar.location ?? "Ngoài tầm nhìn"} · Trạng thái:{" "}
+                {selectedChar.status === "unknown" ? "Chưa rõ" : selectedChar.status}
+              </span>
+              {selectedChar.activity && <span>Hoạt động: {selectedChar.activity}</span>}
+              {selectedChar.relationship_mood && (
+                <span>Tâm trạng: {selectedChar.relationship_mood}</span>
+              )}
+            </div>
+          )}
         </div>
 
         {showHud && presentation.quests.length > 0 && (

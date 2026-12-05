@@ -28,6 +28,7 @@ import type {
   AccMode,
   AccPreset,
   AccPreview,
+  Branch,
   DoorExit,
   Generation,
   GenreInfo,
@@ -48,6 +49,7 @@ import {
 
 const failureLabels: Record<string, string> = {
   timeout: "Lượt xử lý quá thời gian cho phép.",
+  cancelled: "Lượt xử lý đã được hủy theo yêu cầu.",
   interrupted: "Lượt xử lý bị gián đoạn.",
   invalid_intent: "Không thể thực hiện hành động theo thứ tự đã gửi.",
   invalid_expression: "Phản hồi không qua kiểm tra.",
@@ -74,22 +76,6 @@ const failureLabels: Record<string, string> = {
   provider_missing_credentials: "Thiếu API key cho chế độ mô hình thật ở máy chủ.",
 };
 
-function Avatar({ speaker, id }: { speaker: string; id: string }) {
-  const tone =
-    id === "alice" || id === "minh"
-      ? "mint"
-      : id === "bella" || id === "linh"
-        ? "rose"
-        : id === "celine" || id === "khanh"
-          ? "blue"
-          : "gold";
-  return (
-    <span className={`avatar ${tone}`} aria-hidden="true">
-      {speaker.trim()[0]?.toLocaleUpperCase("vi") || "·"}
-    </span>
-  );
-}
-
 function speakVi(text: string) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   try {
@@ -112,6 +98,9 @@ export function Timeline({
   polling,
   locked,
   onRetry,
+  onEditTurn,
+  onCancel,
+  onSwitchBranch,
 }: {
   session: Session | null;
   presentationMode: PresentationMode;
@@ -121,7 +110,10 @@ export function Timeline({
   tracking: boolean;
   polling: boolean;
   locked: boolean;
-  onRetry: (genId?: string, mode?: RetryMode) => void;
+  onRetry: (genId?: string, mode?: RetryMode, recompileAcc?: boolean) => void;
+  onEditTurn: (genId: string, rawText: string, recompileAcc?: boolean) => void;
+  onCancel: () => void;
+  onSwitchBranch: (branchId: string) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
@@ -135,11 +127,42 @@ export function Timeline({
         kind === "action" ||
         kind === "speech"
     ) ?? [];
+  let latestNpcIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].kind === "npc") {
+      latestNpcIdx = i;
+      break;
+    }
+  }
   const retryableHistory = (session?.turn_history ?? []).filter(
     (item) => item.can_retry || item.can_full_retry
   );
+  const branches = session?.branches ?? [];
+  const currentBranch = branches.find((b) => b.id === session?.branch_id);
+  let swipeSiblings: Branch[] = [];
+  if (currentBranch) {
+    if (currentBranch.parent_branch_id != null && currentBranch.parent_version != null) {
+      const pId = currentBranch.parent_branch_id;
+      const pVer = currentBranch.parent_version;
+      const parent = branches.find((b) => b.id === pId);
+      const children = branches.filter(
+        (b) => b.parent_branch_id === pId && b.parent_version === pVer
+      );
+      swipeSiblings = parent && parent.version > pVer ? [parent, ...children] : children;
+    } else if (currentBranch.version > 0) {
+      const childVer = currentBranch.version - 1;
+      const children = branches.filter(
+        (b) => b.parent_branch_id === currentBranch.id && b.parent_version === childVer
+      );
+      if (children.length > 0) swipeSiblings = [currentBranch, ...children];
+    }
+  }
+  const swipeIdx = swipeSiblings.findIndex((b) => b.id === session?.branch_id);
   const [historyGenId, setHistoryGenId] = useState("");
   const [retryMode, setRetryMode] = useState<RetryMode>("expression");
+  const [recompileAcc, setRecompileAcc] = useState(false);
+  const [showEditTurn, setShowEditTurn] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
   const scope = `${session?.id}:${session?.branch_id}`;
   const lastScope = useRef(scope);
 
@@ -212,7 +235,10 @@ export function Timeline({
                     ? "Diễn biến"
                     : speaker;
               return (
-                <li key={`${scope}:${index}`} className={narrative ? "message narrative" : "message"}>
+                <li
+                  key={`${scope}:${index}`}
+                  className={`${narrative ? "message narrative" : "message"}${index === latestNpcIdx ? " latest-npc" : ""}`}
+                >
                   {narrative ? (
                     <span className="event-icon">
                       <MapPin size={15} aria-hidden="true" />
@@ -294,18 +320,27 @@ export function Timeline({
           )}
         </p>
         {tracking && working && (
-          <ol className="stage-list" aria-label="Các bước của lượt" role="list">
-            {stages.map(([key, label], index) => (
-              <li
-                key={key}
-                aria-current={index === activeStage ? "step" : undefined}
-                className={index === activeStage ? "active" : undefined}
-              >
-                {index < activeStage && <Check size={11} aria-hidden="true" />}
-                {label}
-              </li>
-            ))}
-          </ol>
+          <div className="field-top">
+            <ol className="stage-list" aria-label="Các bước của lượt" role="list">
+              {stages.map(([key, label], index) => (
+                <li
+                  key={key}
+                  aria-current={index === activeStage ? "step" : undefined}
+                  className={index === activeStage ? "active" : undefined}
+                >
+                  {index < activeStage && <Check size={11} aria-hidden="true" />}
+                  {label}
+                </li>
+              ))}
+            </ol>
+            <button
+              type="button"
+              className="button secondary danger-button"
+              onClick={onCancel}
+            >
+              Hủy lượt
+            </button>
+          </div>
         )}
         {!tracking && (generation?.can_retry || retryableHistory.length > 0) && (
           <div className="retry-row">
@@ -314,13 +349,44 @@ export function Timeline({
                 <button
                   type="button"
                   className="button secondary"
-                  onClick={() => onRetry(undefined, "expression")}
+                  onClick={() => onRetry(undefined, "expression", recompileAcc)}
                   disabled={locked}
                 >
                   {error ? "Thử lại lượt" : "Viết phản hồi khác"}
                 </button>
                 <small>Nếu thành công, phản hồi mới sẽ nằm ở nhánh riêng.</small>
               </>
+            )}
+            {swipeSiblings.length >= 2 && swipeIdx >= 0 && (
+              <div className="swipe-bar" role="group" aria-label="Chuyển biến thể phản hồi">
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={locked}
+                  aria-label="Phản hồi trước"
+                  onClick={() =>
+                    onSwitchBranch(
+                      swipeSiblings[(swipeIdx - 1 + swipeSiblings.length) % swipeSiblings.length].id
+                    )
+                  }
+                >
+                  ◀
+                </button>
+                <span className="tag neutral">
+                  Phản hồi {swipeIdx + 1}/{swipeSiblings.length}
+                </span>
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={locked}
+                  aria-label="Phản hồi sau"
+                  onClick={() =>
+                    onSwitchBranch(swipeSiblings[(swipeIdx + 1) % swipeSiblings.length].id)
+                  }
+                >
+                  ▶
+                </button>
+              </div>
             )}
             {retryableHistory.length > 0 && activeHistoryId && (
               <div className="history-retry">
@@ -352,14 +418,69 @@ export function Timeline({
                   <option value="decision">Quyết định (S1)</option>
                   <option value="full">Toàn lượt (S0)</option>
                 </select>
+                <label htmlFor="retry-recompile-acc" className="helper">
+                  <input
+                    id="retry-recompile-acc"
+                    type="checkbox"
+                    checked={recompileAcc}
+                    disabled={locked}
+                    onChange={(event) => setRecompileAcc(event.target.checked)}
+                  />{" "}
+                  Biên dịch lại ACC
+                </label>
                 <button
                   type="button"
                   className="button secondary"
                   disabled={locked}
-                  onClick={() => onRetry(activeHistoryId, retryMode)}
+                  onClick={() => onRetry(activeHistoryId, retryMode, recompileAcc)}
                 >
                   Thử lại lượt đã chọn
                 </button>
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={locked}
+                  onClick={() => setShowEditTurn((prev) => !prev)}
+                >
+                  Sửa lượt
+                </button>
+              </div>
+            )}
+            {showEditTurn && activeHistoryId && (
+              <div className="inspector-sub" style={{ width: "100%" }}>
+                <label htmlFor="edit-turn-draft" className="field-label">
+                  Nội dung lượt đã sửa (tạo nhánh mới từ trước lượt này)
+                </label>
+                <textarea
+                  id="edit-turn-draft"
+                  aria-label="Nội dung lượt đã sửa"
+                  rows={2}
+                  disabled={locked}
+                  placeholder='*mở cửa bếp* "Chào Bella..."'
+                  value={editDraft}
+                  onChange={(event) => setEditDraft(event.target.value)}
+                />
+                <div className="session-actions">
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={locked || !editDraft.replace(/\([^()]*\)/g, "").trim()}
+                    onClick={() => {
+                      onEditTurn(activeHistoryId, editDraft, recompileAcc);
+                      setShowEditTurn(false);
+                      setEditDraft("");
+                    }}
+                  >
+                    Tạo nhánh từ lượt đã sửa
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => setShowEditTurn(false)}
+                  >
+                    Đóng
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -454,7 +575,12 @@ export function Inspector({
   onChangeGenre: (genre: string) => void;
   accPresets: AccPreset[];
   accPreview: AccPreview | null;
-  onSaveAcc: (next: { enabled: boolean; mode: AccMode; entries: AccEntry[] }) => void;
+  onSaveAcc: (next: {
+    enabled: boolean;
+    mode: AccMode;
+    entries: AccEntry[];
+    limits?: Record<string, number>;
+  }) => void;
   onPreviewAcc: (draftText?: string) => Promise<void>;
   inspectorScope: VisibilityScope;
   onScopeChange: (scope: VisibilityScope) => void;
@@ -469,6 +595,7 @@ export function Inspector({
 }) {
   const [tab, setTab] = useState<"characters" | "decision" | "acc">("characters");
   const [selectedSessionId, setSelectedSessionId] = useState("");
+  const [sessionFilter, setSessionFilter] = useState("");
   const [sessionTitleInput, setSessionTitleInput] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState("");
@@ -480,8 +607,19 @@ export function Inspector({
   const [selectedPresetId, setSelectedPresetId] = useState("house_lore_pack");
   const [newEntryId, setNewEntryId] = useState("");
   const [newEntryKind, setNewEntryKind] = useState<AccEntry["kind"]>("knowledge");
+  const [newEntryTriggerType, setNewEntryTriggerType] = useState<
+    "keyword" | "always" | "regex" | "location" | "entity"
+  >("keyword");
   const [newEntryKeyword, setNewEntryKeyword] = useState("");
+  const [newEntryTargetCog, setNewEntryTargetCog] = useState(true);
+  const [newEntryTargetExp, setNewEntryTargetExp] = useState(true);
+  const [newEntrySection, setNewEntrySection] = useState("world_lore");
+  const [newEntryPriority, setNewEntryPriority] = useState(70);
+  const [newEntrySticky, setNewEntrySticky] = useState(0);
+  const [newEntryCooldown, setNewEntryCooldown] = useState(0);
   const [newEntryContent, setNewEntryContent] = useState("");
+  const [accCogLimit, setAccCogLimit] = useState(1000);
+  const [accExpLimit, setAccExpLimit] = useState(800);
   const [previewDraft, setPreviewDraft] = useState("");
 
   useEffect(() => {
@@ -493,6 +631,8 @@ export function Inspector({
       setAccEnabled(inspector.acc.enabled);
       setAccMode(inspector.acc.mode);
       setAccEntries(inspector.acc.entries ?? []);
+      setAccCogLimit(Number(inspector.acc.limits?.cognition_optional_budget_tokens ?? 1000));
+      setAccExpLimit(Number(inspector.acc.limits?.expression_optional_budget_tokens ?? 800));
     }
   }, [session?.id, session?.branch_id, inspector?.acc?.profile_version]);
   const scene = session?.scene;
@@ -579,7 +719,15 @@ export function Inspector({
               <ul className="actors" role="list">
                 {scene.nearby.map((actor) => (
                   <li key={actor.id}>
-                    <Avatar id={actor.id} speaker={actor.name} /> <span>{actor.name}</span>
+                    <CharacterPortrait
+                      url={
+                        presentation?.characters.find((c) => c.id === actor.id)?.avatar?.url ?? null
+                      }
+                      initial={actor.name[0]?.toLocaleUpperCase("vi") || "·"}
+                      name={actor.name}
+                      id={actor.id}
+                    />{" "}
+                    <span>{actor.name}</span>
                   </li>
                 ))}
               </ul>
@@ -675,6 +823,13 @@ export function Inspector({
         <div className="inspector-body session-manager">
           {sessionsList.length > 0 && (
             <>
+              <input
+                aria-label="Tìm phiên đã lưu"
+                placeholder="Lọc phiên theo tên hoặc kịch bản..."
+                value={sessionFilter}
+                disabled={locked}
+                onChange={(event) => setSessionFilter(event.target.value)}
+              />
               <label className="field-label" htmlFor="saved-session-select">
                 Chọn phiên đã lưu
               </label>
@@ -684,12 +839,19 @@ export function Inspector({
                 disabled={locked}
                 onChange={(event) => setSelectedSessionId(event.target.value)}
               >
-                {sessionsList.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {(item.title || scenarios[item.scenario] || item.scenario)} · v{item.version} · {item.clock}
-                    {item.id === session?.id ? " (đang mở)" : ""}
-                  </option>
-                ))}
+                {sessionsList
+                  .filter((item) => {
+                    const q = sessionFilter.trim().toLocaleLowerCase("vi");
+                    if (!q) return true;
+                    const text = `${item.title ?? ""} ${scenarios[item.scenario] ?? item.scenario}`.toLocaleLowerCase("vi");
+                    return text.includes(q);
+                  })
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {(item.title || scenarios[item.scenario] || item.scenario)} · v{item.version} · {item.clock}
+                      {item.id === session?.id ? " (đang mở)" : ""}
+                    </option>
+                  ))}
               </select>
               {session && (
                 <div className="session-actions">
@@ -757,19 +919,49 @@ export function Inspector({
             <div className="inspector-sub">
               <div className="field-top">
                 <span className="sub-label">Bản xuất phiên</span>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => setExportPreview("")}
-                >
-                  Đóng
-                </button>
+                <div className="session-actions">
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      const blob = new Blob([exportPreview], { type: "application/json" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `rp-session-${session?.id ?? "export"}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    Tải tệp JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => setExportPreview("")}
+                  >
+                    Đóng
+                  </button>
+                </div>
               </div>
               <textarea aria-label="Dữ liệu xuất phiên" readOnly rows={4} value={exportPreview} />
             </div>
           )}
           {showImport && (
             <div className="inspector-sub">
+              <label htmlFor="import-json-file" className="field-label">
+                Chọn tệp JSON từ máy hoặc dán bên dưới
+              </label>
+              <input
+                id="import-json-file"
+                type="file"
+                accept=".json,application/json"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (!file) return;
+                  void file.text().then(setImportText).catch(() => {});
+                }}
+              />
               <label htmlFor="import-json-input" className="field-label">
                 Dán JSON phiên đã xuất
               </label>
@@ -879,10 +1071,31 @@ export function Inspector({
             <p className="helper">Đang tải dữ liệu inspector…</p>
           ) : (
             <>
-              <div className="mode-tabs inspector-tabs" role="tablist" aria-label="Mục kiểm tra">
+              <div
+                className="mode-tabs inspector-tabs"
+                role="tablist"
+                aria-label="Mục kiểm tra"
+                onKeyDown={(e) => {
+                  const order: ("characters" | "decision" | "acc")[] = [
+                    "characters",
+                    "decision",
+                    "acc",
+                  ];
+                  const idx = order.indexOf(tab);
+                  if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setTab(order[(idx + 1) % order.length]);
+                  } else if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    setTab(order[(idx - 1 + order.length) % order.length]);
+                  }
+                }}
+              >
                 <button
+                  id="inspector-tab-characters"
                   type="button"
                   role="tab"
+                  aria-controls={tab === "characters" ? "inspector-panel-characters" : undefined}
                   aria-selected={tab === "characters"}
                   className={`tab-pill${tab === "characters" ? " active" : ""}`}
                   onClick={() => setTab("characters")}
@@ -890,8 +1103,10 @@ export function Inspector({
                   Nhân vật
                 </button>
                 <button
+                  id="inspector-tab-decision"
                   type="button"
                   role="tab"
+                  aria-controls={tab === "decision" ? "inspector-panel-decision" : undefined}
                   aria-selected={tab === "decision"}
                   className={`tab-pill${tab === "decision" ? " active" : ""}`}
                   onClick={() => setTab("decision")}
@@ -899,8 +1114,10 @@ export function Inspector({
                   Quyết định
                 </button>
                 <button
+                  id="inspector-tab-acc"
                   type="button"
                   role="tab"
+                  aria-controls={tab === "acc" ? "inspector-panel-acc" : undefined}
                   aria-selected={tab === "acc"}
                   className={`tab-pill${tab === "acc" ? " active" : ""}`}
                   onClick={() => setTab("acc")}
@@ -909,14 +1126,27 @@ export function Inspector({
                 </button>
               </div>
               {tab === "characters" ? (
-                <div className="inspector-stack">
+                <div
+                  id="inspector-panel-characters"
+                  role="tabpanel"
+                  aria-labelledby="inspector-tab-characters"
+                  className="inspector-stack"
+                >
                   {inspector.characters.map((char) => {
                     const st = statusLabels[char.status ?? "awake"] ?? statusLabels.awake;
                     return (
                       <article key={char.id} className="inspector-card">
                         <div className="inspector-card-head">
                           <div className="inspector-actor">
-                            <Avatar id={char.id} speaker={char.name} />
+                            <CharacterPortrait
+                              url={
+                                presentation?.characters.find((c) => c.id === char.id)?.avatar
+                                  ?.url ?? null
+                              }
+                              initial={char.name[0]?.toLocaleUpperCase("vi") || "·"}
+                              name={char.name}
+                              id={char.id}
+                            />
                             <strong>{char.name}</strong>
                           </div>
                           <div className="pill-wrap">
@@ -1041,7 +1271,12 @@ export function Inspector({
                   })}
                 </div>
               ) : tab === "acc" ? (
-                <div className="inspector-stack">
+                <div
+                  id="inspector-panel-acc"
+                  role="tabpanel"
+                  aria-labelledby="inspector-tab-acc"
+                  className="inspector-stack"
+                >
                   <div className="inspector-card">
                     <div className="inspector-card-head">
                       <strong>Điều khiển ngữ cảnh (ACC)</strong>
@@ -1108,7 +1343,7 @@ export function Inspector({
                       </div>
                     )}
                     <div className="inspector-sub">
-                      <span className="sub-label">Thêm mục Lore / Note</span>
+                      <span className="sub-label">Thêm / Sửa mục Lore &amp; Prompt</span>
                       <div className="session-actions">
                         <input
                           aria-label="Mã mục ACC"
@@ -1127,15 +1362,124 @@ export function Inspector({
                           <option value="instruction">Author Note</option>
                           <option value="style">Style</option>
                           <option value="example">Example</option>
+                          <option value="scene_context">Ngữ cảnh phòng</option>
+                          <option value="character_context">Nhân vật</option>
                         </select>
                       </div>
-                      <input
-                        aria-label="Từ khóa kích hoạt"
-                        placeholder="Từ khóa (trống = luôn bật)"
-                        value={newEntryKeyword}
-                        disabled={locked}
-                        onChange={(event) => setNewEntryKeyword(event.target.value)}
-                      />
+                      <div className="session-actions">
+                        <select
+                          aria-label="Kiểu kích hoạt"
+                          value={newEntryTriggerType}
+                          disabled={locked}
+                          onChange={(event) =>
+                            setNewEntryTriggerType(
+                              event.target.value as
+                                | "keyword"
+                                | "always"
+                                | "regex"
+                                | "location"
+                                | "entity"
+                            )
+                          }
+                        >
+                          <option value="keyword">Từ khóa</option>
+                          <option value="always">Luôn bật</option>
+                          <option value="regex">Regex</option>
+                          <option value="location">Vị trí phòng</option>
+                          <option value="entity">Thực thể</option>
+                        </select>
+                        <select
+                          aria-label="Mục đích chèn (Section)"
+                          value={newEntrySection}
+                          disabled={locked}
+                          onChange={(event) => setNewEntrySection(event.target.value)}
+                        >
+                          <option value="world_lore">World Lore</option>
+                          <option value="character">Character</option>
+                          <option value="history">History</option>
+                          <option value="examples">Examples</option>
+                          <option value="author_note">Author Note</option>
+                          <option value="style">Style</option>
+                          <option value="instruction">Instruction</option>
+                        </select>
+                      </div>
+                      {newEntryTriggerType !== "always" && (
+                        <input
+                          aria-label="Từ khóa kích hoạt"
+                          placeholder={
+                            newEntryTriggerType === "keyword"
+                              ? "Từ khóa (trống = luôn bật)"
+                              : newEntryTriggerType === "regex"
+                                ? "Biểu thức regex (vd: (sinh nhật|quà))"
+                                : newEntryTriggerType === "location"
+                                  ? "Mã phòng (vd: living_room)"
+                                  : "Mã thực thể (vd: bella)"
+                          }
+                          value={newEntryKeyword}
+                          disabled={locked}
+                          onChange={(event) => setNewEntryKeyword(event.target.value)}
+                        />
+                      )}
+                      <div className="session-actions">
+                        <label className="helper">
+                          <input
+                            type="checkbox"
+                            checked={newEntryTargetCog}
+                            disabled={locked}
+                            onChange={(e) => setNewEntryTargetCog(e.target.checked)}
+                          />{" "}
+                          Cognition
+                        </label>
+                        <label className="helper">
+                          <input
+                            type="checkbox"
+                            checked={newEntryTargetExp}
+                            disabled={locked}
+                            onChange={(e) => setNewEntryTargetExp(e.target.checked)}
+                          />{" "}
+                          Expression
+                        </label>
+                        <label className="helper">
+                          Ưu tiên
+                          <input
+                            aria-label="Độ ưu tiên ACC"
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={newEntryPriority}
+                            disabled={locked}
+                            onChange={(e) => setNewEntryPriority(Number(e.target.value) || 70)}
+                          />
+                        </label>
+                      </div>
+                      {accMode === "expert" && (
+                        <div className="session-actions">
+                          <label className="helper">
+                            Sticky
+                            <input
+                              aria-label="Số lượt giữ (Sticky)"
+                              type="number"
+                              min={0}
+                              max={20}
+                              value={newEntrySticky}
+                              disabled={locked}
+                              onChange={(e) => setNewEntrySticky(Number(e.target.value) || 0)}
+                            />
+                          </label>
+                          <label className="helper">
+                            Cooldown
+                            <input
+                              aria-label="Số lượt nghỉ (Cooldown)"
+                              type="number"
+                              min={0}
+                              max={20}
+                              value={newEntryCooldown}
+                              disabled={locked}
+                              onChange={(e) => setNewEntryCooldown(Number(e.target.value) || 0)}
+                            />
+                          </label>
+                        </div>
+                      )}
                       <textarea
                         aria-label="Nội dung mục ACC"
                         rows={2}
@@ -1144,22 +1488,72 @@ export function Inspector({
                         disabled={locked}
                         onChange={(event) => setNewEntryContent(event.target.value)}
                       />
+                      {accMode === "expert" && (
+                        <div className="session-actions">
+                          <label className="helper">
+                            Budget Cog
+                            <input
+                              aria-label="Giới hạn token Cognition ACC"
+                              type="number"
+                              min={100}
+                              max={2000}
+                              value={accCogLimit}
+                              disabled={locked}
+                              onChange={(e) => setAccCogLimit(Number(e.target.value) || 1000)}
+                            />
+                          </label>
+                          <label className="helper">
+                            Budget Exp
+                            <input
+                              aria-label="Giới hạn token Expression ACC"
+                              type="number"
+                              min={100}
+                              max={1600}
+                              value={accExpLimit}
+                              disabled={locked}
+                              onChange={(e) => setAccExpLimit(Number(e.target.value) || 800)}
+                            />
+                          </label>
+                        </div>
+                      )}
                       <div className="session-actions">
                         <button
                           type="button"
                           className="button secondary"
                           disabled={locked || !newEntryId.trim() || !newEntryContent.trim()}
                           onClick={() => {
-                            const kw = newEntryKeyword.trim();
+                            const val = newEntryKeyword.trim();
+                            const targets: ("cognition" | "expression")[] = [
+                              ...(newEntryTargetCog ? ["cognition" as const] : []),
+                              ...(newEntryTargetExp ? ["expression" as const] : []),
+                            ];
+                            const activation: Record<string, unknown> =
+                              newEntryTriggerType === "always" || !val
+                                ? { type: "always" }
+                                : newEntryTriggerType === "regex"
+                                  ? { type: "regex", pattern: val }
+                                  : newEntryTriggerType === "location"
+                                    ? { type: "location", location_ids: [val] }
+                                    : newEntryTriggerType === "entity"
+                                      ? { type: "entity", entity_ids: [val] }
+                                      : { type: "keyword", keywords: [val] };
                             const entry: AccEntry = {
                               id: newEntryId.trim(),
                               enabled: true,
                               kind: newEntryKind,
                               content: newEntryContent.trim(),
-                              target_models: ["cognition", "expression"],
+                              target_models: targets.length ? targets : ["cognition"],
                               access_policy: "perception_or_known",
-                              activation: kw ? { type: "keyword", keywords: [kw] } : { type: "always" },
-                              placement: { section: "world_lore", priority: 70 },
+                              activation,
+                              placement: { section: newEntrySection, priority: newEntryPriority },
+                              ...(accMode === "expert" && (newEntrySticky > 0 || newEntryCooldown > 0)
+                                ? {
+                                    lifetime: {
+                                      sticky_turns: newEntrySticky,
+                                      cooldown_turns: newEntryCooldown,
+                                    },
+                                  }
+                                : {}),
                             };
                             setAccEntries((prev) => [
                               ...prev.filter((e) => e.id !== entry.id),
@@ -1181,6 +1575,14 @@ export function Inspector({
                               enabled: accEnabled,
                               mode: accMode,
                               entries: accEntries,
+                              ...(accMode === "expert"
+                                ? {
+                                    limits: {
+                                      cognition_optional_budget_tokens: accCogLimit,
+                                      expression_optional_budget_tokens: accExpLimit,
+                                    },
+                                  }
+                                : {}),
                             })
                           }
                         >
@@ -1196,17 +1598,63 @@ export function Inspector({
                             <li key={entry.id}>
                               <span>
                                 <code>{entry.id}</code> ({entry.kind})
+                                {!entry.enabled && <small> · tắt</small>}
                               </span>
-                              <button
-                                type="button"
-                                className="text-button"
-                                disabled={locked}
-                                onClick={() =>
-                                  setAccEntries((prev) => prev.filter((item) => item.id !== entry.id))
-                                }
-                              >
-                                Xóa
-                              </button>
+                              <div className="session-actions">
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  disabled={locked}
+                                  onClick={() =>
+                                    setAccEntries((prev) =>
+                                      prev.map((item) =>
+                                        item.id === entry.id
+                                          ? { ...item, enabled: !item.enabled }
+                                          : item
+                                      )
+                                    )
+                                  }
+                                >
+                                  {entry.enabled ? "Tắt" : "Bật"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  disabled={locked}
+                                  onClick={() => {
+                                    setNewEntryId(entry.id);
+                                    setNewEntryKind(entry.kind);
+                                    setNewEntryContent(entry.content);
+                                    setNewEntrySection(entry.placement?.section ?? "world_lore");
+                                    setNewEntryPriority(entry.placement?.priority ?? 70);
+                                    setNewEntryTargetCog(entry.target_models.includes("cognition"));
+                                    setNewEntryTargetExp(entry.target_models.includes("expression"));
+                                    const act = entry.activation ?? {};
+                                    if (act.type === "regex" && typeof act.pattern === "string") {
+                                      setNewEntryTriggerType("regex");
+                                      setNewEntryKeyword(act.pattern);
+                                    } else if (Array.isArray(act.keywords) && act.keywords[0]) {
+                                      setNewEntryTriggerType("keyword");
+                                      setNewEntryKeyword(String(act.keywords[0]));
+                                    } else {
+                                      setNewEntryTriggerType("always");
+                                      setNewEntryKeyword("");
+                                    }
+                                  }}
+                                >
+                                  Sửa
+                                </button>
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  disabled={locked}
+                                  onClick={() =>
+                                    setAccEntries((prev) => prev.filter((item) => item.id !== entry.id))
+                                  }
+                                >
+                                  Xóa
+                                </button>
+                              </div>
                             </li>
                           ))}
                         </ul>
@@ -1246,13 +1694,38 @@ export function Inspector({
                             Expression:{" "}
                             {accPreview.expression.active_entry_ids.join(", ") || "không có"}
                           </p>
+                          {(accPreview.cognition.trace.activated.length > 0 ||
+                            accPreview.cognition.trace.rejected.length > 0) && (
+                            <ul className="mini-list" role="list">
+                              {accPreview.cognition.trace.activated.slice(0, 6).map((t, idx) => (
+                                <li key={`act:${t.id}:${t.actor_id}:${idx}`}>
+                                  <span>
+                                    ✓ <code>{t.id}</code> → {t.actor_id} ({t.reason})
+                                  </span>
+                                  <span>{t.tokens_est ?? 0} tok</span>
+                                </li>
+                              ))}
+                              {accPreview.cognition.trace.rejected.slice(0, 6).map((t, idx) => (
+                                <li key={`rej:${t.id}:${t.actor_id}:${idx}`}>
+                                  <span>
+                                    ✕ <code>{t.id}</code> → {t.actor_id}: {t.reason}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
                 </div>
               ) : (
-                <div className="inspector-stack">
+                <div
+                  id="inspector-panel-decision"
+                  role="tabpanel"
+                  aria-labelledby="inspector-tab-decision"
+                  className="inspector-stack"
+                >
                   {inspector.last_decision.length > 0 ? (
                     inspector.last_decision.map((item) => (
                       <article key={`${item.npc_id}:${item.intent}`} className="inspector-card">
@@ -1347,6 +1820,24 @@ export function Inspector({
                           ))}
                         </div>
                       )}
+                      {inspector.last_knowledge?.appraisals &&
+                        Object.keys(inspector.last_knowledge.appraisals).length > 0 && (
+                          <ul className="mini-list" role="list">
+                            {Object.entries(inspector.last_knowledge.appraisals).map(
+                              ([actorId, app]) => (
+                                <li key={actorId}>
+                                  <span>
+                                    Appraisal <strong>{actorId}</strong>: {app.status ?? "unknown"}
+                                    {app.winner ? ` → ${app.winner}` : ""}
+                                  </span>
+                                  {typeof app.score === "number" && (
+                                    <span>{app.score.toFixed(2)}</span>
+                                  )}
+                                </li>
+                              )
+                            )}
+                          </ul>
+                        )}
                     </div>
                   )}
                   {inspector.last_acc?.enabled && (
@@ -1416,9 +1907,45 @@ function BranchPicker({
         ))}
       </select>
       {session.branches.length >= 2 ? (
-        <button type="submit" className="button secondary" disabled={locked}>
-          Mở nhánh đã chọn <ArrowRight size={15} aria-hidden="true" />
-        </button>
+        <>
+          <button type="submit" className="button secondary" disabled={locked}>
+            Mở nhánh đã chọn <ArrowRight size={15} aria-hidden="true" />
+          </button>
+          <ul className="branch-tree" aria-label="Cây nhánh câu chuyện" role="list">
+            {session.branches.map((branch) => {
+              let depth = 0;
+              let cursor = branch.parent_branch_id;
+              const seen = new Set<string>([branch.id]);
+              while (cursor && !seen.has(cursor)) {
+                seen.add(cursor);
+                depth += 1;
+                cursor = session.branches.find((b) => b.id === cursor)?.parent_branch_id ?? null;
+              }
+              return (
+                <li
+                  key={branch.id}
+                  className={branch.id === session.branch_id ? "active" : undefined}
+                  style={{ marginInlineStart: `${Math.min(depth, 3) * 12}px` }}
+                >
+                  <span>
+                    {depth > 0 ? "↳ " : ""}
+                    {branchLabel(branch.label)} (v{branch.version})
+                  </span>
+                  {branch.id !== session.branch_id && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={locked}
+                      onClick={() => onSwitch(branch.id)}
+                    >
+                      Chuyển
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       ) : (
         <p className="field-hint">Nhánh khác sẽ hiện sau khi thử lại thành công.</p>
       )}

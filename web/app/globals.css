@@ -19,9 +19,9 @@
   --danger: #f9b3a4;
   --danger-surface: #3b2724;
   --radius: 14px;
-  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
-  --serif: Georgia, "Times New Roman", serif;
+  --serif: "Noto Serif", Georgia, "Times New Roman", serif;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -75,10 +75,29 @@ svg { flex: none; }
   --gold-surface: #402E22;
   --button-ink: #22190B;
 }
-.workbench-root[data-presentation="story"] .message:not(.narrative) .message-text {
+.workbench-root[data-presentation="story"] .message.narrative .message-text {
   font-family: var(--serif);
-  font-size: 1.03rem;
-  line-height: 1.65;
+  font-size: 1.04rem;
+  line-height: 1.72;
+  font-style: normal;
+  color: var(--ink);
+}
+.workbench-root[data-presentation="story"] .message:not(.narrative) .message-text {
+  font-family: var(--sans);
+  font-size: 1rem;
+  line-height: 1.62;
+}
+.workbench-root[data-presentation="story"] .message.latest-npc {
+  background: var(--gold-surface);
+  border-radius: 10px;
+  padding-inline: 10px;
+}
+.workbench-root[data-presentation="story"][data-focus-reading="true"] .work-grid {
+  grid-template-columns: minmax(0, 780px);
+  justify-content: center;
+}
+.workbench-root[data-presentation="story"][data-focus-reading="true"] .inspector {
+  display: none;
 }
 .story-chapter {
   padding: 12px 20px;
@@ -162,6 +181,65 @@ svg { flex: none; }
   min-height: 44px;
 }
 .rel-graph {
+  display: grid;
+  gap: 8px;
+}
+.rel-graph-svg {
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-muted);
+}
+.map-svg-node.interactive {
+  cursor: pointer;
+}
+.map-svg-node.interactive:hover circle,
+.map-svg-node.interactive:focus-visible circle {
+  stroke: var(--gold);
+  fill: var(--gold-surface);
+}
+.swipe-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.branch-tree {
+  list-style: none;
+  padding: 0;
+  margin-block-start: 10px;
+  display: grid;
+  gap: 4px;
+  font-size: .8rem;
+}
+.branch-tree li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-muted);
+}
+.branch-tree li.active {
+  border-color: var(--gold);
+  background: var(--gold-surface);
+}
+.profile-drawer {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--panel-muted);
+  display: grid;
+  gap: 4px;
+  font-size: .82rem;
+}
+.studio-sub-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--panel-muted);
   display: grid;
   gap: 8px;
 }

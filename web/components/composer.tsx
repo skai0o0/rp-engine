@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Intent, Segment, Session } from "../lib/api";
+import type { Intent, Segment, Session, Volume } from "../lib/api";
 import { examples, intentLabels } from "../lib/copy";
 
 export type QueueItem = { id: string; segment: Segment; targetLabel?: string };
@@ -101,6 +101,7 @@ export function Composer({
   const [mode, setMode] = useState<"structured" | "free">("structured");
   const [kind, setKind] = useState<Intent>("say");
   const [target, setTarget] = useState("");
+  const [volume, setVolume] = useState<Volume>("normal");
   const [text, setText] = useState("");
   const [manual, setManual] = useState(false);
   const [problem, setProblem] = useState("");
@@ -157,6 +158,7 @@ export function Composer({
     const segment: Segment = {
       kind,
       ...(targetAllowed && chosen ? { target: chosen } : {}),
+      ...(kind === "say" && volume !== "normal" ? { volume } : {}),
       ...(textAllowed ? { text: line } : {}),
     };
     onQueue([
@@ -169,6 +171,7 @@ export function Composer({
     ]);
     setAnnouncement(`Đã thêm ${intentLabels[kind].toLocaleLowerCase("vi")} ở vị trí ${queue.length + 1}.`);
     setText("");
+    setVolume("normal");
     setProblem("");
   }
 
@@ -217,10 +220,22 @@ export function Composer({
             Soạn lượt
           </h2>
         </div>
-        <div className="mode-tabs" role="tablist" aria-label="Chế độ nhập liệu">
+        <div
+          className="mode-tabs"
+          role="tablist"
+          aria-label="Chế độ nhập liệu"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+              e.preventDefault();
+              setMode((m) => (m === "structured" ? "free" : "structured"));
+            }
+          }}
+        >
           <button
+            id="composer-tab-structured"
             type="button"
             role="tab"
+            aria-controls={mode === "structured" ? "composer-panel-structured" : undefined}
             aria-selected={mode === "structured"}
             className={`tab-pill${mode === "structured" ? " active" : ""}`}
             onClick={() => setMode("structured")}
@@ -228,8 +243,10 @@ export function Composer({
             Có cấu trúc
           </button>
           <button
+            id="composer-tab-free"
             type="button"
             role="tab"
+            aria-controls={mode === "free" ? "composer-panel-free" : undefined}
             aria-selected={mode === "free"}
             className={`tab-pill${mode === "free" ? " active" : ""}`}
             onClick={() => setMode("free")}
@@ -239,7 +256,12 @@ export function Composer({
         </div>
       </header>
       {mode === "structured" ? (
-        <div className="composer-body">
+        <div
+          id="composer-panel-structured"
+          role="tabpanel"
+          aria-labelledby="composer-tab-structured"
+          className="composer-body"
+        >
           <p className="helper">
             Xếp hành động theo thứ tự bạn muốn thực hiện, rồi gửi cả lượt ({queue.length.toString().padStart(2, "0")} hành động).
           </p>
@@ -259,6 +281,7 @@ export function Composer({
                         if (kind !== item) {
                           setKind(item);
                           setTarget("");
+                          setVolume("normal");
                           setText("");
                           setManual(false);
                           setProblem("");
@@ -346,6 +369,22 @@ export function Composer({
                   </p>
                 </div>
               )}
+              {kind === "say" && (
+                <div className="form-field">
+                  <label htmlFor="intent-volume" className="field-label">
+                    Âm lượng
+                  </label>
+                  <select
+                    id="intent-volume"
+                    value={volume}
+                    onChange={(event) => setVolume(event.target.value as Volume)}
+                  >
+                    <option value="normal">Bình thường</option>
+                    <option value="whisper">Thì thầm</option>
+                    <option value="shout">Gọi lớn</option>
+                  </select>
+                </div>
+              )}
               {textAllowed && (
                 <div className="form-field">
                   <label htmlFor="intent-text" className="field-label">
@@ -417,6 +456,12 @@ export function Composer({
                               <ArrowRight size={13} aria-hidden="true" />
                               {targetLabel ?? segment.target}
                             </>
+                          )}
+                          {segment.volume && segment.volume !== "normal" && (
+                            <small>
+                              {" "}
+                              ({segment.volume === "whisper" ? "thì thầm" : "gọi lớn"})
+                            </small>
                           )}
                         </span>
                         {segment.text && <p>{segment.text}</p>}
@@ -511,6 +556,9 @@ export function Composer({
         </div>
       ) : (
         <form
+          id="composer-panel-free"
+          role="tabpanel"
+          aria-labelledby="composer-tab-free"
           className="composer-body"
           onSubmit={(event) => {
             event.preventDefault();

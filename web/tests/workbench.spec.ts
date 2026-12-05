@@ -276,7 +276,7 @@ test("interactive location map respects locked doors and 3-tier visibility hides
   await expect(mapPanel.getByText("Bella")).toHaveCount(0);
 
   // Clicking locked kitchen sends engine turn without teleporting.
-  await mapPanel.getByRole("button", { name: /Nhà bếp/ }).click();
+  await mapPanel.getByRole("button", { name: /Nhà bếp/ }).last().click();
   await expect(status(page)).toContainText("Lượt đã ghi nhận");
   await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
 
@@ -315,6 +315,74 @@ test("creator studio model profile viewer, create/play/delete custom world, and 
   await expect(studio).toBeHidden();
 
   for (const width of [320, 375, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});
+
+test("wave 2 story focus reading, clickable map svg, visual rel graph, swipe, edit turn, studio export and reflow", async ({ page }) => {
+  await open(page, "golden");
+
+  // 1. Story Focus Reading & clickable SVG map navigation + discovered persistence.
+  await page.getByRole("button", { name: "Story", exact: true }).click();
+  await page.getByRole("button", { name: "Đọc tập trung", exact: true }).click();
+  await expect(page.locator(".workbench-root")).toHaveAttribute("data-focus-reading", "true");
+  await page.getByRole("button", { name: "Đọc tập trung", exact: true }).click();
+  await expect(page.locator(".workbench-root")).toHaveAttribute("data-focus-reading", "false");
+
+  const mapPanel = page.getByRole("region", { name: "Bản đồ vị trí" });
+  await mapPanel.getByRole("button", { name: "Mở & đi tới Hành lang" }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await expect(scene(page).getByRole("heading", { name: "Hành lang" })).toBeVisible();
+  await mapPanel.getByRole("button", { name: "Mở & đi tới Phòng khách" }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
+
+  // 2. Visual relationship graph SVG + Character Profile drawer + Composer volume selector.
+  const journalPanel = page.getByRole("region", { name: "Quan hệ & Nhật ký" });
+  await expect(journalPanel.getByRole("img", { name: "Sơ đồ quan hệ trực quan" })).toBeVisible();
+  await journalPanel.getByRole("button", { name: /Alice/ }).click();
+  await expect(journalPanel.getByLabel("Hồ sơ Alice")).toBeVisible();
+
+  await page.getByLabel("Âm lượng").selectOption("whisper");
+  await page.getByLabel("Lời nói").fill("Nói nhỏ với Alice thôi.");
+  await page.getByRole("button", { name: "Thêm vào hàng đợi" }).click();
+  await expect(page.locator(".queue-content")).toContainText("thì thầm");
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+
+  // 3. Branch Tree, Swipe switcher, and Edit historical turn.
+  await page.getByRole("button", { name: "Viết phản hồi khác", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await expect(page.getByRole("list", { name: "Cây nhánh câu chuyện" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Chuyển biến thể phản hồi" })).toContainText("2/2");
+  await page.getByRole("button", { name: "Phản hồi trước", exact: true }).click();
+  await expect(page.getByRole("group", { name: "Chuyển biến thể phản hồi" })).toContainText("1/2");
+
+  await page.getByRole("button", { name: "Sửa lượt", exact: true }).click();
+  await page.getByLabel("Nội dung lượt đã sửa").fill('"Mình đổi ý rồi, chào Alice!"');
+  await page.getByRole("button", { name: "Tạo nhánh từ lượt đã sửa", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+
+  // 4. Creator Studio multi-room + multi-NPC + Export JSON + cleanup.
+  await page.getByRole("button", { name: "Creator Studio" }).click();
+  const studio = page.locator("dialog.studio-dialog");
+  await studio.getByLabel("Mã thế giới (ID)").fill("multi_w2_world");
+  await studio.getByLabel("Tên thế giới").fill("Nhà hát Wave 2");
+  await studio.getByRole("button", { name: "Thêm phòng" }).click();
+  await studio.getByRole("button", { name: "Thêm NPC" }).click();
+  await studio.getByRole("button", { name: "Lưu & Thêm thế giới" }).click();
+  await expect(studio.getByText(/Đã lưu thế giới/)).toBeVisible();
+  await studio.getByRole("button", { name: "Xuất JSON thế giới Nhà hát Wave 2" }).click();
+  await expect(studio.getByLabel("Bản xuất thế giới")).toContainText("multi_w2_world");
+  await studio.getByRole("button", { name: "Xóa thế giới Nhà hát Wave 2" }).click();
+  await studio.getByRole("button", { name: "Đóng" }).click();
+
+  // 5. Session persistence in localStorage across reload + responsive reflow.
+  await page.reload();
+  await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
+  await expect(log(page)).toContainText("Mình đổi ý rồi, chào Alice!");
+  for (const width of [320, 1440]) {
     await page.setViewportSize({ width, height: 812 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }

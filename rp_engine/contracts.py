@@ -78,6 +78,24 @@ class RetryRequest(Contract):
     recompile_acc: bool = False
 
 
+class EditTurnRequest(Contract):
+    client_request_id: Key
+    expected_state_version: int = Field(ge=0)
+    branch_id: Key
+    segments: list[Segment] | None = Field(default=None, max_length=12)
+    raw_text: Text | None = None
+    default_target: Key | None = None
+    recompile_acc: bool = False
+
+    @model_validator(mode="after")
+    def check_body(self):
+        if (self.segments is None) == (self.raw_text is None):
+            raise ValueError("Provide either structured segments or raw_text")
+        if self.segments is not None and not self.segments:
+            raise ValueError("segments cannot be empty")
+        return self
+
+
 class AccUpdateRequest(Contract):
     enabled: bool
     mode: Literal["automatic", "advanced", "expert"] = "automatic"

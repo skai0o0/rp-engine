@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+from copy import deepcopy
+
 from fastapi.testclient import TestClient
 
 from rp_engine.api import create_app
 from rp_engine.presentation import qualitative_relationship_label, sanitize_asset_url
+from rp_engine.service import MockBackend
 
 
-def _client(tmp_path, monkeypatch):
+def _client(tmp_path, monkeypatch, backend=None):
     monkeypatch.setenv("RP_CUSTOM_WORLDS_DIR", str(tmp_path / "custom_worlds"))
     return TestClient(
-        create_app(tmp_path / "level9.sqlite3", mode="mock"),
+        create_app(tmp_path / "level9.sqlite3", mode="mock", backend=backend),
         base_url="http://localhost",
     )
 
@@ -618,3 +622,92 @@ def test_07_p0_avatar_preservation_full_v2_importer_and_scope_ceiling(tmp_path, 
             json={"draft_text": "hello", "view_scope": "debug"},
         )
         assert r_prev.status_code == 403 and r_prev.json()["detail"]["code"] == "scope_forbidden"
+
+
+def test_08_wave2_cancel_edit_discovered_rooms_graph_nodes_and_genre_step(tmp_path, monkeypatch):
+    class _SlowSpyBackend(MockBackend):
+        def __init__(self):
+            self.delay = 0.0
+            self.writer_contexts: list[dict] = []
+
+        async def cognize(self, context: dict):
+            if self.delay > 0:
+                await asyncio.sleep(self.delay)
+            return await super().cognize(context)
+
+        async def express(self, context: dict):
+            self.writer_contexts.append(deepcopy(context))
+            return await super().express(context)
+
+    spy = _SlowSpyBackend()
+    with _client(tmp_path, monkeypatch, backend=spy) as c:
+        s0 = c.post("/api/v1/sessions", json={"scenario": "golden", "genre": "drama"}).json()
+        sid = s0["id"]
+
+        # 1. Cancel in-flight generation preserves state cleanly.
+        spy.delay = 2.0
+        running = c.post(
+            f"/api/v1/sessions/{sid}/turns",
+            json={
+                "client_request_id": "w2-cancel-1",
+                "expected_state_version": 0,
+                "branch_id": s0["branch_id"],
+                "raw_text": '"Alo Alice?"',
+            },
+        ).json()
+        assert running["status"] == "running"
+        cancelled = c.post(f"/api/v1/sessions/{sid}/generations/{running['id']}/cancel", json={})
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "failed"
+        assert cancelled.json()["error"] == "cancelled"
+        assert c.get(f"/api/v1/sessions/{sid}").json()["version"] == 0
+
+        # 2. Writer steps receive session genre, and discovered rooms remain on player map.
+        spy.delay = 0.0
+        g1, s1 = _submit_and_wait(
+            c,
+            s0,
+            "w2-t1",
+            {"segments": [{"kind": "say", "target": "alice", "text": "Chào Alice!"}]},
+        )
+        assert g1["status"] == "committed"
+        assert spy.writer_contexts[-1]["steps"][0]["genre"] == "drama"
+
+        g2, s2 = _submit_and_wait(
+            c,
+            s1,
+            "w2-t2",
+            {
+                "segments": [
+                    {"kind": "move", "target": "hallway"},
+                    {"kind": "move", "target": "private_room"},
+                ]
+            },
+        )
+        assert g2["status"] == "committed"
+        pres_pr = c.get(f"/api/v1/sessions/{sid}/presentation?scope=player").json()
+        nodes = {n["id"]: n for n in pres_pr["world_map"]["nodes"]}
+        assert {"living_room", "hallway", "private_room"} <= set(nodes)
+        assert nodes["living_room"]["occupants"] == []
+        graph_node_ids = {n["id"] for n in pres_pr["relationships_graph"]["nodes"]}
+        assert {"user", "celine"} <= graph_node_ids
+
+        # 3. Edit historical turn forks cleanly from before Turn 2 and preserves parent lineage.
+        edit_resp = c.post(
+            f"/api/v1/sessions/{sid}/generations/{g2['id']}/edit",
+            json={
+                "client_request_id": "w2-edit-t2",
+                "expected_state_version": s2["version"],
+                "branch_id": s2["branch_id"],
+                "raw_text": '"Tôi đổi ý, ở lại phòng khách nói chuyện tiếp với Alice."',
+            },
+        )
+        assert edit_resp.status_code == 202, edit_resp.text
+        edit_gid = edit_resp.json()["id"]
+        assert c.get(f"/api/v1/sessions/{sid}/generations/{edit_gid}/stream").status_code == 200
+        edited_sess = c.get(f"/api/v1/sessions/{sid}").json()
+        assert edited_sess["branch_id"] != s2["branch_id"]
+        assert edited_sess["scene"]["location"] == "Phòng khách"
+        fork_meta = next(b for b in edited_sess["branches"] if b["id"] == edited_sess["branch_id"])
+        assert fork_meta["parent_branch_id"] == s2["branch_id"]
+        assert fork_meta["parent_version"] == s1["version"]

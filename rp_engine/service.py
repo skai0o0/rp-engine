@@ -13,7 +13,13 @@ from pydantic import ValidationError
 
 from .acc import cognition_acc_hash, compile_acc_stage, default_acc_config
 from .budget import apply_cognition_budget, apply_expression_budget, compress_old_memories
-from .contracts import CognitiveProposal, ExpressionOutput, RetryRequest, TurnRequest
+from .contracts import (
+    CognitiveProposal,
+    EditTurnRequest,
+    ExpressionOutput,
+    RetryRequest,
+    TurnRequest,
+)
 from .knowledge import get_knowledge_status
 from .memory import apply_memory_decay, normalize_memory, record_turn_memories
 from .parser import parse_free_text
@@ -433,19 +439,37 @@ class TurnService:
         self.backend = backend
         self.deadline = deadline
         self.tasks: dict[asyncio.Task, tuple[str, str]] = {}
+        self._cancelled_gens: set[str] = set()
 
     def submit(
-        self, session_id: str, req: TurnRequest | RetryRequest, retry_of: str | None = None
+        self,
+        session_id: str,
+        req: TurnRequest | RetryRequest | EditTurnRequest,
+        retry_of: str | None = None,
+        *,
+        edit_of: str | None = None,
     ) -> dict:
-        retry_mode = getattr(req, "mode", "expression") if retry_of is not None else "expression"
-        recompile_acc = (
-            bool(getattr(req, "recompile_acc", False)) if retry_of is not None else False
-        )
-        if isinstance(req, TurnRequest):
+        effective_retry_of = edit_of if edit_of is not None else retry_of
+        if edit_of is not None:
+            retry_mode = "full"
+            recompile_acc = bool(getattr(req, "recompile_acc", False))
+        else:
+            retry_mode = (
+                getattr(req, "mode", "expression") if retry_of is not None else "expression"
+            )
+            recompile_acc = (
+                bool(getattr(req, "recompile_acc", False)) if retry_of is not None else False
+            )
+
+        if edit_of is not None or isinstance(req, TurnRequest):
             if req.raw_text is not None:
-                base_state = self.store.snapshot_state(
-                    session_id, req.branch_id, req.expected_state_version
-                )
+                if edit_of is not None:
+                    self.store.generation(session_id, edit_of)
+                    base_state = self.store.base_state(session_id, edit_of)["state"]
+                else:
+                    base_state = self.store.snapshot_state(
+                        session_id, req.branch_id, req.expected_state_version
+                    )
                 segments = parse_free_text(
                     req.raw_text,
                     world_for_state(base_state),
@@ -460,16 +484,17 @@ class TurnService:
                 ]
         else:
             segments = []
-        if not segments and retry_of is None:
+        if not segments and (effective_retry_of is None or edit_of is not None):
             raise TurnError("no_public_intent")
         fingerprint = hashlib.sha256(
             json.dumps(
                 [
                     req.branch_id,
                     req.expected_state_version,
-                    retry_of,
+                    effective_retry_of,
                     retry_mode,
                     recompile_acc,
+                    edit_of is not None,
                     segments,
                 ],
                 sort_keys=True,
@@ -482,17 +507,38 @@ class TurnService:
             req.branch_id,
             req.expected_state_version,
             fingerprint,
-            retry_of,
-            input_segments=segments if retry_of is None else None,
+            effective_retry_of,
+            input_segments=segments
+            if (effective_retry_of is None or edit_of is not None)
+            else None,
             retry_mode=retry_mode,
         )
         if created:
             task = asyncio.create_task(
-                self._run(session_id, gen["id"], segments, retry_of, retry_mode, recompile_acc)
+                self._run(
+                    session_id, gen["id"], segments, effective_retry_of, retry_mode, recompile_acc
+                )
             )
             self.tasks[task] = (session_id, gen["id"])
             task.add_done_callback(lambda done: self.tasks.pop(done, None))
         return gen
+
+    async def cancel(self, session_id: str, gen_id: str) -> dict:
+        gen = self.store.generation(session_id, gen_id)
+        if gen["status"] != "running":
+            raise StoreError("generation_not_running", 409, "Generation is not running.")
+        self._cancelled_gens.add(gen_id)
+        try:
+            matching = [task for task, pair in self.tasks.items() if pair == (session_id, gen_id)]
+            for task in matching:
+                task.cancel()
+            if matching:
+                await asyncio.gather(*matching, return_exceptions=True)
+            if self.store.generation(session_id, gen_id)["status"] == "running":
+                return self.store.fail(session_id, gen_id, "cancelled")
+            return self.store.generation(session_id, gen_id)
+        finally:
+            self._cancelled_gens.discard(gen_id)
 
     async def close(self) -> None:
         inflight = self.tasks.copy()
@@ -749,7 +795,7 @@ class TurnService:
                 self.store.finish(session_id, gen_id, committed_state, batch)
                 return
         except asyncio.CancelledError:
-            code = "interrupted"
+            code = "cancelled" if gen_id in self._cancelled_gens else "interrupted"
         except TimeoutError:
             code = "timeout"
         except ValidationError:

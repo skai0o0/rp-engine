@@ -58,7 +58,7 @@ type Confirm = { type: "create"; scenario: Scenario } | { type: "switch"; branch
 
 function savedSession() {
   try {
-    const value = sessionStorage.getItem(STORAGE_KEY);
+    const value = localStorage.getItem(STORAGE_KEY) ?? sessionStorage.getItem(STORAGE_KEY);
     return value && sessionId.test(value) ? value : null;
   } catch {
     return null;
@@ -66,8 +66,13 @@ function savedSession() {
 }
 function remember(id: string | null) {
   try {
-    if (id) sessionStorage.setItem(STORAGE_KEY, id);
-    else sessionStorage.removeItem(STORAGE_KEY);
+    if (id) {
+      localStorage.setItem(STORAGE_KEY, id);
+      sessionStorage.setItem(STORAGE_KEY, id);
+    } else {
+      localStorage.removeItem(STORAGE_KEY);
+      sessionStorage.removeItem(STORAGE_KEY);
+    }
   } catch {
     /* The workbench is usable without storage. */
   }
@@ -80,6 +85,7 @@ export function Workbench() {
   const [accPresets, setAccPresets] = useState<AccPreset[]>([]);
   const [accPreview, setAccPreview] = useState<AccPreview | null>(null);
   const [presentationMode, setPresentationMode] = useState<PresentationMode>("adventure");
+  const [focusReading, setFocusReading] = useState(false);
   const [showHud, setShowHud] = useState(true);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
@@ -479,7 +485,12 @@ export function Workbench() {
       apply(fresh);
     });
   }
-  function saveAcc(next: { enabled: boolean; mode: AccMode; entries: AccEntry[] }) {
+  function saveAcc(next: {
+    enabled: boolean;
+    mode: AccMode;
+    entries: AccEntry[];
+    limits?: Record<string, number>;
+  }) {
     if (!session || writesLocked) return;
     const current = session;
     run("Đang lưu cấu hình ACC…", async () => {
@@ -487,6 +498,7 @@ export function Workbench() {
         enabled: next.enabled,
         mode: next.mode,
         entries: next.entries,
+        ...(next.limits ? { limits: next.limits } : {}),
         expected_branch_id: current.branch_id,
         expected_state_version: current.version,
       });
@@ -632,7 +644,7 @@ export function Workbench() {
       },
     });
   }
-  function retry(genId?: string, retryMode: RetryMode = "expression") {
+  function retry(genId?: string, retryMode: RetryMode = "expression", recompileAcc = false) {
     const targetGenId = genId ?? generation?.id;
     const isLatest = !genId || genId === generation?.id;
     if (
@@ -652,8 +664,40 @@ export function Workbench() {
         expected_state_version: session.version,
         branch_id: session.branch_id,
         mode: retryMode,
+        ...(recompileAcc ? { recompile_acc: true } : {}),
       },
     });
+  }
+  async function editTurn(genId: string, rawText: string, recompileAcc = false) {
+    if (writesLocked || !session || !rawText.replace(/\([^()]*\)/g, "").trim() || queue.length)
+      return;
+    const current = session;
+    run("Đang tạo nhánh từ lượt đã sửa…", async () => {
+      const next = await api.editTurn(current.id, genId, {
+        client_request_id: crypto.randomUUID(),
+        expected_state_version: current.version,
+        branch_id: current.branch_id,
+        raw_text: rawText,
+        ...(recompileAcc ? { recompile_acc: true } : {}),
+      });
+      setUncertain(null);
+      setGeneration(next);
+      setWatch({ sid: current.id, start: next });
+      setPolling(false);
+      setTrackError(false);
+    });
+  }
+  async function cancelCurrentGeneration() {
+    if (!session || !generation || generation.status !== "running") return;
+    try {
+      const stopped = await api.cancelGeneration(session.id, generation.id);
+      setWatch(null);
+      setPolling(false);
+      setGeneration(stopped);
+      apply(await api.session(session.id));
+    } catch (error) {
+      setProblem(errorCopy(error));
+    }
   }
   function confirmAction() {
     dialog.current?.close();
@@ -670,7 +714,11 @@ export function Workbench() {
           ? "Mất kết nối"
           : "Đang kết nối";
   return (
-    <div className="workbench-root" data-presentation={presentationMode}>
+    <div
+      className="workbench-root"
+      data-presentation={presentationMode}
+      data-focus-reading={presentationMode === "story" && focusReading ? "true" : "false"}
+    >
       <a href="#workbench-title" className="skip-link">
         Đến bàn nhập vai
       </a>
@@ -712,6 +760,16 @@ export function Workbench() {
             >
               HUD Mục tiêu
             </button>
+            {presentationMode === "story" && (
+              <button
+                type="button"
+                className={`tab-pill${focusReading ? " active" : ""}`}
+                aria-pressed={focusReading}
+                onClick={() => setFocusReading((prev) => !prev)}
+              >
+                Đọc tập trung
+              </button>
+            )}
             <button
               type="button"
               className={`tab-pill${ttsEnabled ? " active" : ""}`}
@@ -858,6 +916,9 @@ export function Workbench() {
               polling={polling}
               locked={writesLocked || Boolean(queue.length)}
               onRetry={retry}
+              onEditTurn={editTurn}
+              onCancel={cancelCurrentGeneration}
+              onSwitchBranch={requestSwitch}
             />
             {session && presentation && (
               <SuggestedActionsBar
@@ -913,6 +974,7 @@ export function Workbench() {
         worlds={worlds}
         modelProfiles={modelProfiles}
         onCreateWorld={createCustomWorld}
+        onExportWorld={(id) => api.exportWorld(id)}
         onImportWorld={importCustomWorld}
         onDeleteWorld={removeCustomWorld}
         onSelectCustomWorld={selectCustomWorld}

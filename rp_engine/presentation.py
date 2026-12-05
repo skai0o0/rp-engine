@@ -120,14 +120,23 @@ def _world_map_view(
     user_id = world["player"]["id"]
     user_loc = state["positions"][user_id]
     adjacent_locs = {user_loc}
+    for edge in world.get("edges") or []:
+        left, right = edge["ends"]
+        if user_loc in (left, right):
+            adjacent_locs.update((left, right))
+    discovered_locs = adjacent_locs | {
+        str(loc)
+        for loc in (state.get("discovered_locations") or [])
+        if str(loc) in (world.get("locations") or {})
+    }
     visible_edges: list[dict[str, Any]] = []
 
     for edge in world.get("edges") or []:
         left, right = edge["ends"]
-        if scope == "player" and user_loc not in (left, right):
+        if scope == "player" and not (
+            user_loc in (left, right) or (left in discovered_locs and right in discovered_locs)
+        ):
             continue
-        if user_loc in (left, right):
-            adjacent_locs.update((left, right))
         door_id = edge.get("door_id")
         visible_edges.append(
             {
@@ -145,7 +154,7 @@ def _world_map_view(
 
     nodes = []
     for loc_id, cfg in (world.get("locations") or {}).items():
-        if scope == "player" and loc_id not in adjacent_locs:
+        if scope == "player" and loc_id not in discovered_locs:
             continue
         present_ids = [
             npc_id
@@ -158,7 +167,7 @@ def _world_map_view(
                 "id": loc_id,
                 "name": cfg.get("name", loc_id),
                 "current": loc_id == user_loc,
-                "discovered": loc_id in adjacent_locs,
+                "discovered": loc_id in discovered_locs,
                 "occupants": [
                     {"id": nid, "name": world["actors"][nid]["name"]} for nid in present_ids
                 ],
@@ -300,7 +309,10 @@ def build_presentation_view(
         "world_map": _world_map_view(world, state, scope=scope),
         "characters": characters,
         "relationships_graph": {
-            "nodes": [{"id": user_id, "name": world["player"]["name"]}],
+            "nodes": [
+                {"id": user_id, "name": world["player"]["name"]},
+                *[{"id": e["target"], "name": e["target_name"]} for e in rel_edges],
+            ],
             "edges": rel_edges,
         },
         "quests": quests,

@@ -1010,3 +1010,45 @@ def test_13_p0_acc_counter_preservation_request_budget_and_strictest_conflict(tm
     reasons = {row["reason"] for row in compiled["trace"]["rejected"]}
     assert "conflict_rejected" in reasons
     assert reasons & {"max_active_entries", "budget_exceeded"}
+
+
+def test_14_automatic_mode_blocks_user_extensions_allows_presets():
+    world = load_world("house")
+    st = initial_state("golden")
+    preset_entry = deepcopy(
+        next(p for p in load_acc_presets() if p["id"] == "house_lore_pack")["entries"][0]
+    )
+    st["acc"] = normalize_acc_config(
+        {
+            "enabled": True,
+            "mode": "automatic",
+            "entries": [
+                preset_entry,
+                {
+                    "id": "custom_user_note",
+                    "kind": "instruction",
+                    "content": "Ghi chú người dùng trong chế độ tự động.",
+                    "target_models": ["cognition"],
+                    "activation": {"type": "always"},
+                },
+            ],
+        }
+    )
+    compiled = compile_acc_stage(
+        world,
+        st,
+        stage="cognition",
+        authorized_by_actor={
+            "bella": {
+                "text": "Đang nấu bữa tối",
+                "entities": {"bella"},
+                "location": "kitchen",
+            }
+        },
+    )
+    assert "custom_user_note" not in compiled["active_entry_ids"]
+    assert any(
+        r["id"] == "custom_user_note" and r["reason"] == "automatic_mode_only_presets"
+        for r in compiled["trace"]["rejected"]
+    )
+    assert preset_entry["id"] in compiled["active_entry_ids"]

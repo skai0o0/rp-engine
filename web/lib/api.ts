@@ -32,7 +32,13 @@ export type DoorExit = {
 export type Actor = { id: string; name: string };
 export type Scene = { location: string; clock: string; exits: DoorExit[]; nearby: Actor[] };
 export type Message = { speaker_id: string; speaker: string; text: string; kind: string };
-export type Branch = { id: string; label: string; version: number };
+export type Branch = {
+  id: string;
+  label: string;
+  version: number;
+  parent_branch_id?: string | null;
+  parent_version?: number | null;
+};
 export type TurnHistoryItem = {
   id: string;
   version: number;
@@ -175,6 +181,10 @@ export type LastKnowledge = {
   retrieved_reference_ids?: string[];
   per_actor_reference_ids?: Record<string, string[]>;
   reference_tokens_est?: number;
+  appraisals?: Record<
+    string,
+    { status?: string; winner?: string | null; score?: number; scores?: Record<string, number> }
+  >;
 };
 export type AccMode = "automatic" | "advanced" | "expert";
 export type AccEntry = {
@@ -218,13 +228,37 @@ export type AccPreview = {
     tokens_est: number;
     active_entry_ids: string[];
     context_hash: string;
-    trace: { activated: { id: string; actor_id: string; reason: string }[]; rejected: { id: string; actor_id: string; reason: string }[] };
+    trace: {
+      activated: {
+        id: string;
+        actor_id: string;
+        kind?: string;
+        section?: string;
+        priority?: number;
+        source?: string;
+        reason: string;
+        tokens_est?: number;
+      }[];
+      rejected: { id: string; actor_id: string; reason: string }[];
+    };
   };
   expression: {
     tokens_est: number;
     active_entry_ids: string[];
     context_hash: string;
-    trace: { activated: { id: string; actor_id: string; reason: string }[]; rejected: { id: string; actor_id: string; reason: string }[] };
+    trace: {
+      activated: {
+        id: string;
+        actor_id: string;
+        kind?: string;
+        section?: string;
+        priority?: number;
+        source?: string;
+        reason: string;
+        tokens_est?: number;
+      }[];
+      rejected: { id: string; actor_id: string; reason: string }[];
+    };
   };
 };
 export type SessionSummary = {
@@ -420,6 +454,7 @@ async function requestJson<T>(
 
 const generationErrors = new Set([
   "timeout",
+  "cancelled",
   "interrupted",
   "invalid_intent",
   "invalid_expression",
@@ -510,6 +545,16 @@ export type RetryRequest = {
   expected_state_version: number;
   branch_id: string;
   mode?: RetryMode;
+  recompile_acc?: boolean;
+};
+export type EditTurnRequest = {
+  client_request_id: string;
+  expected_state_version: number;
+  branch_id: string;
+  raw_text?: string;
+  segments?: Segment[];
+  default_target?: string;
+  recompile_acc?: boolean;
 };
 export type SwitchRequest = {
   branch_id: string;
@@ -567,6 +612,10 @@ export const api = {
     requestJson(`${sessionPath(id)}/turns`, { body }).then(parseGeneration),
   retry: (id: string, gen: string, body: RetryRequest) =>
     requestJson(`${generationPath(id, gen)}/retry`, { body }).then(parseGeneration),
+  editTurn: (id: string, gen: string, body: EditTurnRequest) =>
+    requestJson(`${generationPath(id, gen)}/edit`, { body }).then(parseGeneration),
+  cancelGeneration: (id: string, gen: string) =>
+    requestJson(`${generationPath(id, gen)}/cancel`, { body: {} }).then(parseGeneration),
   switch: (id: string, body: SwitchRequest) =>
     requestJson<Session>(`${sessionPath(id)}/branches/switch`, { body }).then(parseSession),
   setGenre: (

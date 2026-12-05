@@ -75,6 +75,7 @@ def initial_state(
         "turn": 0,
         "clock_seconds": world["clock_seconds"],
         "positions": dict(world["positions"]),
+        "discovered_locations": [world["positions"][user_id]],
         "doors": scenario_doors(world, scenario),
         "inventory": {user_id: []},
         "item_locations": item_locations,
@@ -371,6 +372,9 @@ def project_turn(
             status = _passage(world, next_state, here, target)
             if status == "open":
                 positions[user] = target
+                discovered = next_state.setdefault("discovered_locations", [here])
+                if target not in discovered:
+                    discovered.append(target)
                 blocked_by = None
                 system(f"Bạn đến {world['locations'][target]['name']}.")
             else:
@@ -1055,6 +1059,7 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
             "speaker_id": npc_id,
             "speaker": actor["name"],
             "intent": intent,
+            "genre": state.get("genre", "slice_of_life"),
             "voice": actor["voice"],
             "audience_ids": audience,
             "pronouns": {"target_id": addressee, "self_term": self_term, "other_term": other_term},

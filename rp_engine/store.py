@@ -292,7 +292,8 @@ class Store:
             (session_id, branch_id),
         ).fetchone()
         branches = db.execute(
-            "SELECT id, label, version FROM branches WHERE session_id = ? ORDER BY rowid",
+            """SELECT id, label, version, parent_branch_id, parent_version
+               FROM branches WHERE session_id = ? ORDER BY rowid""",
             (session_id,),
         )
         return {
@@ -461,7 +462,8 @@ class Store:
                         "retry_unavailable", 409, "No saved state available for retry."
                     )
                 base_branch_id, base_version = source["base_branch_id"], source["base_version"]
-                segments_json = source["input_segments"]
+                if input_segments is None:
+                    segments_json = source["input_segments"]
                 if retry_mode == "expression":
                     if source["plan"] is None:
                         raise StoreError(

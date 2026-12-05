@@ -21,6 +21,7 @@ from .acc import (
 from .contracts import (
     AccPreviewRequest,
     AccUpdateRequest,
+    EditTurnRequest,
     GenreUpdateRequest,
     RetryRequest,
     SessionCreate,
@@ -369,6 +370,14 @@ def create_app(
     @app.post(router + "/sessions/{session_id}/generations/{gen_id}/retry", status_code=202)
     async def retry(session_id: str, gen_id: str, body: RetryRequest):
         return public_generation(app.state.service.submit(session_id, body, retry_of=gen_id))
+
+    @app.post(router + "/sessions/{session_id}/generations/{gen_id}/edit", status_code=202)
+    async def edit_turn(session_id: str, gen_id: str, body: EditTurnRequest):
+        return public_generation(app.state.service.submit(session_id, body, edit_of=gen_id))
+
+    @app.post(router + "/sessions/{session_id}/generations/{gen_id}/cancel")
+    async def cancel_turn(session_id: str, gen_id: str):
+        return public_generation(await app.state.service.cancel(session_id, gen_id))
 
     @app.post(router + "/sessions/{session_id}/branches/switch")
     async def switch(session_id: str, body: SwitchRequest):
