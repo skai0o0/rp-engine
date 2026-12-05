@@ -1,6 +1,6 @@
-import { Activity, ArrowRight, BookOpen, Check, Clock3, DoorClosed, GitBranch, MapPin, Radio, ShieldCheck, TriangleAlert, UsersRound } from "lucide-react";
-import { useEffect, useRef, type UIEvent } from "react";
-import type { DoorExit, Generation, Session } from "../lib/api";
+import { Activity, ArrowRight, BookOpen, Brain, Check, Clock3, DoorClosed, Eye, EyeOff, GitBranch, MapPin, Radio, ShieldCheck, TriangleAlert, UsersRound } from "lucide-react";
+import { useEffect, useRef, useState, type UIEvent } from "react";
+import type { DoorExit, Generation, InspectorData, Session } from "../lib/api";
 import { stageCopy, stageIndex, stages } from "../lib/copy";
 
 const failureLabels: Record<string, string> = {
@@ -37,13 +37,19 @@ function Avatar({ speaker, id }: { speaker: string; id: string }) {
 }
 
 export function Timeline({ session, generation, tracking, polling, locked, onRetry }: {
-  session: Session | null; generation: Generation | null; tracking: boolean; polling: boolean; locked: boolean; onRetry: () => void;
+  session: Session | null; generation: Generation | null; tracking: boolean; polling: boolean; locked: boolean; onRetry: (genId?: string) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const messages = session?.messages.filter(({ kind }) => kind === "user" || kind === "npc" || kind === "system" || kind === "narration" || kind === "action" || kind === "speech") ?? [];
+  const retryableHistory = (session?.turn_history ?? []).filter((item) => item.can_retry);
+  const [historyGenId, setHistoryGenId] = useState("");
   const scope = `${session?.id}:${session?.branch_id}`;
   const lastScope = useRef(scope);
+
+  useEffect(() => {
+    setHistoryGenId(retryableHistory[0]?.id ?? "");
+  }, [scope, retryableHistory.length]);
 
   function onScroll(event: UIEvent<HTMLDivElement>) {
     const target = event.currentTarget;
@@ -58,6 +64,7 @@ export function Timeline({ session, generation, tracking, polling, locked, onRet
   const working = generation?.status === "running";
   const error = generation?.status === "failed" ? (generation.errorCode && failureLabels[generation.errorCode]) || "Lượt chưa qua kiểm tra hoặc bị gián đoạn." : "";
   const activeStage = generation ? stageIndex(generation.stage) : -1;
+  const activeHistoryId = retryableHistory.some((item) => item.id === historyGenId) ? historyGenId : (retryableHistory[0]?.id ?? "");
   return <section className="panel timeline" aria-labelledby="timeline-title">
     <header className="panel-header">
       <div className="panel-heading"><BookOpen className="section-icon" size={20} aria-hidden="true" /><h2 id="timeline-title">Nhật ký câu chuyện</h2></div>
@@ -69,9 +76,10 @@ export function Timeline({ session, generation, tracking, polling, locked, onRet
           const narrative = message.kind === "system" || message.kind === "narration" || message.kind === "action";
           const own = message.kind === "user" || message.speaker_id === "user";
           const speaker = own ? "Bạn" : message.speaker;
+          const heading = message.kind === "action" ? `${speaker} · Cử chỉ` : narrative ? "Diễn biến" : speaker;
           return <li key={`${scope}:${index}`} className={narrative ? "message narrative" : "message"}>
             {narrative ? <span className="event-icon"><MapPin size={15} aria-hidden="true" /></span> : <Avatar speaker={speaker} id={message.speaker_id} />}
-            <div className="message-content"><p className="message-name">{narrative ? "Diễn biến" : speaker}</p><p className="message-text">{message.text}</p></div>
+            <div className="message-content"><p className="message-name">{heading}</p><p className="message-text">{message.text}</p></div>
           </li>;
         })}
       </ol> : <div className="timeline-empty">
@@ -91,9 +99,18 @@ export function Timeline({ session, generation, tracking, polling, locked, onRet
         {stages.map(([key, label], index) => <li key={key} aria-current={index === activeStage ? "step" : undefined} className={index === activeStage ? "active" : undefined}>
           {index < activeStage && <Check size={11} aria-hidden="true" />}{label}</li>)}
       </ol>}
-      {generation?.can_retry && !tracking && <div className="retry-row">
-        <button type="button" className="button secondary" onClick={onRetry} disabled={locked}>{error ? "Thử lại lượt" : "Viết phản hồi khác"}</button>
-        <small>Nếu thành công, phản hồi mới sẽ nằm ở nhánh riêng.</small>
+      {!tracking && (generation?.can_retry || retryableHistory.length > 1) && <div className="retry-row">
+        {generation?.can_retry && <>
+          <button type="button" className="button secondary" onClick={() => onRetry()} disabled={locked}>{error ? "Thử lại lượt" : "Viết phản hồi khác"}</button>
+          <small>Nếu thành công, phản hồi mới sẽ nằm ở nhánh riêng.</small>
+        </>}
+        {retryableHistory.length > 1 && activeHistoryId && <div className="history-retry">
+          <label htmlFor="retry-history-select" className="sr-only">Chọn lượt để thử lại</label>
+          <select id="retry-history-select" value={activeHistoryId} disabled={locked} onChange={(event) => setHistoryGenId(event.target.value)}>
+            {retryableHistory.map((item) => <option key={item.id} value={item.id}>Lượt v{item.version} ({item.api_calls} call)</option>)}
+          </select>
+          <button type="button" className="button secondary" disabled={locked} onClick={() => onRetry(activeHistoryId)}>Thử lại lượt đã chọn</button>
+        </div>}
       </div>}
     </div>
   </section>;
@@ -107,9 +124,39 @@ function doorState(exit: DoorExit) {
   return { label: "Chưa rõ", tone: "neutral" };
 }
 
-export function Inspector({ session, generation, locked, onSwitch }: {
-  session: Session | null; generation: Generation | null; locked: boolean; onSwitch: (id: string) => void;
+const metricLabels: Record<string, string> = {
+  anger: "Giận", trust: "Tin cậy", concern: "Lo lắng", curiosity: "Tò mò", belief_uncaring: "Nghi ngờ",
+};
+
+function StageMetricsRow({ label, data }: { label: string; data: Record<string, unknown> }) {
+  const model = typeof data.model === "string" ? data.model : typeof data.model_id === "string" ? data.model_id : "—";
+  const inTok = typeof data.input_tokens === "number" ? data.input_tokens : null;
+  const outTok = typeof data.output_tokens === "number" ? data.output_tokens : null;
+  const cached = typeof data.cached_input_tokens === "number" ? data.cached_input_tokens : null;
+  const latency = typeof data.latency_ms === "number" ? data.latency_ms : null;
+  const cost = typeof data.cost === "number" ? data.cost : null;
+  return <div className="stage-metric-card">
+    <div className="stage-metric-top"><strong>{label}</strong><code>{model}</code></div>
+    <p className="helper">
+      {inTok !== null && `in ${inTok}`}
+      {outTok !== null && ` · out ${outTok}`}
+      {cached !== null && cached > 0 && ` · cache ${cached}`}
+      {latency !== null && ` · ${latency} ms`}
+      {cost !== null && ` · $${cost.toFixed(6)}`}
+    </p>
+  </div>;
+}
+
+export function Inspector({ session, generation, inspector, inspectorScope, onScopeChange, locked, onSwitch }: {
+  session: Session | null;
+  generation: Generation | null;
+  inspector: InspectorData | null;
+  inspectorScope: "debug" | "player";
+  onScopeChange: (scope: "debug" | "player") => void;
+  locked: boolean;
+  onSwitch: (id: string) => void;
 }) {
+  const [tab, setTab] = useState<"characters" | "decision">("characters");
   const scene = session?.scene;
   const branch = session?.branches.find((item) => item.id === session.branch_id);
   return <aside className="inspector" aria-label="Cảnh và trạng thái">
@@ -159,6 +206,107 @@ export function Inspector({ session, generation, locked, onSwitch }: {
           <div><dt>Lần gọi mô hình</dt><dd>{generation?.api_calls ?? "—"}</dd></div>
           <div><dt>Thời gian xử lý</dt><dd>{generation?.elapsed_ms !== undefined ? `${new Intl.NumberFormat("vi-VN").format(generation.elapsed_ms)} ms` : "—"}</dd></div>
         </dl>
+      </div>
+    </section>
+    <section className="panel" aria-labelledby="live-inspector-title">
+      <header className="panel-header">
+        <div className="panel-heading"><Brain size={20} className="section-icon" aria-hidden="true" /><h2 id="live-inspector-title">Live Inspector</h2></div>
+        <div className="mode-tabs" role="group" aria-label="Góc nhìn dữ liệu">
+          <button type="button" className={`tab-pill${inspectorScope === "debug" ? " active" : ""}`} aria-pressed={inspectorScope === "debug"} onClick={() => onScopeChange("debug")}><Eye size={13} aria-hidden="true" /> Chẩn đoán</button>
+          <button type="button" className={`tab-pill${inspectorScope === "player" ? " active" : ""}`} aria-pressed={inspectorScope === "player"} onClick={() => onScopeChange("player")}><EyeOff size={13} aria-hidden="true" /> Người chơi</button>
+        </div>
+      </header>
+      <div className="inspector-body">
+        {inspectorScope === "player" ? (
+          <p className="helper">Chế độ Người chơi: ẩn vị trí ngoài tầm nhìn, cảm xúc, niềm tin và quyết định nội bộ của NPC.</p>
+        ) : !session ? (
+          <p className="helper">Mở phiên để theo dõi tâm lý, ký ức và quyết định NPC.</p>
+        ) : !inspector ? (
+          <p className="helper">Đang tải dữ liệu inspector…</p>
+        ) : (
+          <>
+            <div className="mode-tabs inspector-tabs" role="tablist" aria-label="Mục kiểm tra">
+              <button type="button" role="tab" aria-selected={tab === "characters"} className={`tab-pill${tab === "characters" ? " active" : ""}`} onClick={() => setTab("characters")}>Nhân vật</button>
+              <button type="button" role="tab" aria-selected={tab === "decision"} className={`tab-pill${tab === "decision" ? " active" : ""}`} onClick={() => setTab("decision")}>Quyết định</button>
+            </div>
+            {tab === "characters" ? (
+              <div className="inspector-stack">
+                {inspector.characters.map((char) => (
+                  <article key={char.id} className="inspector-card">
+                    <div className="inspector-card-head">
+                      <div className="inspector-actor"><Avatar id={char.id} speaker={char.name} /><strong>{char.name}</strong></div>
+                      <span className="tag neutral">{char.location}</span>
+                    </div>
+                    <div className="meter-grid">
+                      {Object.entries(char.relationships).map(([metric, val]) => (
+                        <div key={metric} className="meter-row">
+                          <div className="meter-label"><span>{metricLabels[metric] ?? metric}</span><span>{val.toFixed(2)}</span></div>
+                          <div className="meter-track"><div className="meter-fill" style={{ width: `${Math.round(val * 100)}%` }} /></div>
+                        </div>
+                      ))}
+                    </div>
+                    {char.knowledge.length > 0 && <div className="inspector-sub">
+                      <span className="sub-label">Tri thức ({char.knowledge.length})</span>
+                      <div className="pill-wrap">{char.knowledge.map((k) => <span key={k.id} className="tag green" title={k.text}>{k.id}</span>)}</div>
+                    </div>}
+                    {char.beliefs.length > 0 && <div className="inspector-sub">
+                      <span className="sub-label">Niềm tin ({char.beliefs.length})</span>
+                      <ul className="mini-list" role="list">
+                        {char.beliefs.map((b) => (
+                          <li key={b.id}>
+                            <span>{b.proposition} ({b.confidence.toFixed(2)})</span>
+                            <span className={`tag ${b.truth_status === "verified_true" ? "green" : "warm"}`}>{b.truth_status === "verified_true" ? "Đã xác nhận" : "Chưa xác minh"}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>}
+                    {char.open_questions.length > 0 && <div className="inspector-sub">
+                      <span className="sub-label">Câu hỏi mở ({char.open_questions.length})</span>
+                      <ul className="mini-list" role="list">
+                        {char.open_questions.map((q) => (
+                          <li key={q.id}>
+                            <span>{q.text}</span>
+                            <span className={`tag ${q.status === "resolved" ? "green" : "neutral"}`}>{q.status === "resolved" ? "Đã giải đáp" : "Đang mở"}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>}
+                    <div className="inspector-sub">
+                      <span className="sub-label">Ký ức ({char.memory_count})</span>
+                      {char.recent_memories.length > 0 ? (
+                        <ul className="mini-list" role="list">
+                          {char.recent_memories.slice(0, 3).map((mem) => (
+                            <li key={mem.id}><span>{mem.turn > 0 ? `L${mem.turn}` : "Gốc"}: {mem.content}</span></li>
+                          ))}
+                        </ul>
+                      ) : <p className="helper">Chưa có ký ức được chứng kiến.</p>}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="inspector-stack">
+                {inspector.last_decision.length > 0 ? inspector.last_decision.map((item) => (
+                  <article key={`${item.npc_id}:${item.intent}`} className="inspector-card">
+                    <div className="inspector-card-head">
+                      <strong>{item.npc_id} · {item.intent} → {item.target_id}</strong>
+                      <span className={`tag ${item.selected ? "green" : "neutral"}`}>{item.selected ? "Đã chọn" : "Bỏ qua"}</span>
+                    </div>
+                    <p className="helper">
+                      Utility {item.utility_score.toFixed(2)} · Arbiter {item.speaker_score.toFixed(2)} · {item.is_preset ? "Kịch bản" : "Tự do"}
+                    </p>
+                    {item.memory_ids.length > 0 && <p className="helper">Ký ức truy xuất: <code>{item.memory_ids.join(", ")}</code></p>}
+                    {Object.keys(item.applied_emotion_deltas).length > 0 && (
+                      <p className="helper">Biến thiên cảm xúc: {Object.entries(item.applied_emotion_deltas).map(([k, v]) => `${metricLabels[k] ?? k} ${v >= 0 ? `+${v}` : v}`).join(", ")}</p>
+                    )}
+                  </article>
+                )) : <p className="helper">Chưa có dấu vết quyết định ở lượt gần nhất.</p>}
+                {inspector.last_metrics.cognition && <StageMetricsRow label="Cognition" data={inspector.last_metrics.cognition} />}
+                {inspector.last_metrics.expression && <StageMetricsRow label="Expression" data={inspector.last_metrics.expression} />}
+              </div>
+            )}
+          </>
+        )}
       </div>
     </section>
   </aside>;

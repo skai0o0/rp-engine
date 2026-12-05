@@ -8,7 +8,7 @@ const errors = new Set([
   "stale_version", "stale_branch", "branch_mismatch", "session_not_found", "generation_not_found",
   "generation_in_progress", "generation_not_running", "plan_conflict", "retry_unavailable",
   "branch_not_found", "invalid_request", "no_public_intent", "idempotency_conflict",
-  "request_id_conflict", "payload_too_large", "json_required",
+  "request_id_conflict", "payload_too_large", "json_required", "intent_reversal",
 ]);
 
 function match(parts: string[], method: string) {
@@ -16,8 +16,10 @@ function match(parts: string[], method: string) {
   if (parts.length === 1) return resource === (method === "GET" ? "health" : "sessions");
   if (resource !== "sessions" || !id.test(session)) return false;
   if (method === "GET") {
-    return parts.length === 2 || (area === "generations" && id.test(name) &&
-      (parts.length === 4 || (parts.length === 5 && action === "stream")));
+    return parts.length === 2 ||
+      (parts.length === 3 && area === "inspector") ||
+      (area === "generations" && id.test(name) &&
+        (parts.length === 4 || (parts.length === 5 && action === "stream")));
   }
   return (parts.length === 3 && area === "turns") ||
     (parts.length === 4 && area === "branches" && name === "switch") ||

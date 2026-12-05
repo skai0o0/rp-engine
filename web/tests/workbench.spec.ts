@@ -125,3 +125,31 @@ test("uncertain turn reuses its request ID after a lost response", async ({ page
   await expect(metrics(page).getByText("v1", { exact: true })).toBeVisible();
   await expect(log(page).getByText("Bella sao vậy? Từ sáng đến giờ cô ấy cứ tránh mặt tôi.", { exact: true })).toHaveCount(1);
 });
+
+test("free-text mode strips thoughts, Live Inspector toggles scope, and historical retry forks", async ({ page }) => {
+  await open(page, "golden");
+  await page.getByRole("tab", { name: "Nhập tự do" }).click();
+  await page.getByLabel("Nội dung tự do").fill('*mở cửa bếp, đi vào nhà bếp* (THOUGHT_FREETEXT_SECRET) "Chào Bella!"');
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(scene(page).getByRole("heading", { name: "Nhà bếp" })).toBeVisible();
+  await expect(log(page)).not.toContainText("THOUGHT_FREETEXT_SECRET");
+
+  const inspectorPanel = page.getByRole("region", { name: "Live Inspector" });
+  await expect(inspectorPanel.getByText("Bella", { exact: true })).toBeVisible();
+  await inspectorPanel.getByRole("tab", { name: "Quyết định" }).click();
+  await expect(inspectorPanel.getByText(/Utility/)).toBeVisible();
+
+  await inspectorPanel.getByRole("button", { name: "Người chơi" }).click();
+  await expect(inspectorPanel.getByText(/Chế độ Người chơi/)).toBeVisible();
+  await inspectorPanel.getByRole("button", { name: "Chẩn đoán" }).click();
+  await expect(inspectorPanel.getByRole("tab", { name: "Nhân vật" })).toBeVisible();
+
+  await page.getByLabel("Nội dung tự do").fill('"Cậu khỏe không?"');
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(metrics(page).getByText("v2", { exact: true })).toBeVisible();
+
+  await page.getByLabel("Chọn lượt để thử lại").selectOption({ index: 0 });
+  await page.getByRole("button", { name: "Thử lại lượt đã chọn" }).click();
+  await expect(page.getByText("2 nhánh", { exact: true })).toBeVisible();
+  await expect(metrics(page).getByText("v1", { exact: true })).toBeVisible();
+});

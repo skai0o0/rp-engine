@@ -2,7 +2,7 @@
 
 import { Braces, CircleAlert, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, errorCopy, parseGeneration, type Generation, type Mode, type RetryRequest, type Scenario, type Session, type TurnRequest } from "../lib/api";
+import { ApiError, api, errorCopy, parseGeneration, type Generation, type InspectorData, type Mode, type RetryRequest, type Scenario, type Session, type TurnRequest } from "../lib/api";
 import { scenarios } from "../lib/copy";
 import { Composer, type QueueItem } from "./composer";
 import { Inspector, Timeline } from "./panels";
@@ -39,6 +39,9 @@ export function Workbench() {
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [uncertain, setUncertain] = useState<Attempt | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [inspector, setInspector] = useState<InspectorData | null>(null);
+  const [inspectorScope, setInspectorScope] = useState<"debug" | "player">("debug");
+  const [clearFreeSignal, setClearFreeSignal] = useState(0);
   const actionLock = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
 
@@ -152,6 +155,17 @@ export function Workbench() {
     return () => { controller.abort(); stopStream(); };
   }, [apply, watch]);
 
+  useEffect(() => {
+    if (!session || inspectorScope !== "debug") {
+      setInspector(null);
+      return;
+    }
+    const controller = new AbortController();
+    void api.inspector(session.id, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setInspector(data); })
+      .catch(() => { /* Inspector refreshes lazily when available. */ });
+    return () => controller.abort();
+  }, [session?.id, session?.version, session?.branch_id, session?.last_generation?.id, inspectorScope]);
   const pending = Boolean(watch);
   const writesLocked = booting || Boolean(busy) || pending || Boolean(uncertain) || needsRefresh;
   function run(label: string, operation: () => Promise<void>) {
@@ -224,7 +238,10 @@ export function Workbench() {
       try {
         const next = attempt.kind === "turn" ? await api.turn(attempt.sid, attempt.body) : await api.retry(attempt.sid, attempt.gid, attempt.body);
         setUncertain(null);
-        if (attempt.kind === "turn") setQueue([]);
+        if (attempt.kind === "turn") {
+          setQueue([]);
+          if ("raw_text" in attempt.body) setClearFreeSignal((n) => n + 1);
+        }
         setGeneration(next);
         setWatch({ sid: attempt.sid, start: next });
         setPolling(false);
@@ -248,9 +265,17 @@ export function Workbench() {
     post({ kind: "turn", sid: session.id, body: { client_request_id: crypto.randomUUID(),
       expected_state_version: session.version, branch_id: session.branch_id, segments: queue.map((item) => item.segment) } });
   }
-  function retry() {
-    if (writesLocked || !session || !generation?.can_retry || queue.length) return;
-    post({ kind: "retry", sid: session.id, gid: generation.id, body: { client_request_id: crypto.randomUUID(),
+  function sendFreeText(rawText: string, defaultTarget?: string) {
+    if (writesLocked || !session || !rawText.replace(/\([^()]*\)/g, "").trim()) return;
+    post({ kind: "turn", sid: session.id, body: { client_request_id: crypto.randomUUID(),
+      expected_state_version: session.version, branch_id: session.branch_id, raw_text: rawText,
+      ...(defaultTarget ? { default_target: defaultTarget } : {}) } });
+  }
+  function retry(genId?: string) {
+    const targetGenId = genId ?? generation?.id;
+    const isLatest = !genId || genId === generation?.id;
+    if (writesLocked || !session || !targetGenId || (isLatest && !generation?.can_retry) || queue.length) return;
+    post({ kind: "retry", sid: session.id, gid: targetGenId, body: { client_request_id: crypto.randomUUID(),
       expected_state_version: session.version, branch_id: session.branch_id } });
   }
   function confirmAction() {
@@ -264,7 +289,7 @@ export function Workbench() {
     <a href="#workbench-title" className="skip-link">Đến bàn nhập vai</a>
     <header className="masthead">
       <div className="shell masthead-inner">
-        <div className="brand"><span className="brand-mark" aria-hidden="true"><Braces size={21} /></span><span>RP <strong>Workbench</strong></span><span className="build-version">V0.1</span></div>
+        <div className="brand"><span className="brand-mark" aria-hidden="true"><Braces size={21} /></span><span>RP <strong>Workbench</strong></span><span className="build-version">V0.2</span></div>
         <span className={`tag connection ${mode === "offline" ? "danger" : mode ? "green" : "neutral"}`} role="status"><span className="dot" aria-hidden="true" />{modeCopy}</span>
       </div>
     </header>
@@ -293,11 +318,11 @@ export function Workbench() {
       <div className="work-grid">
         <div className="story-column">
           <Timeline session={session} generation={generation} tracking={pending} polling={polling} locked={writesLocked || Boolean(queue.length)} onRetry={retry} />
-          <Composer key={`${session?.id}:${session?.branch_id}`} session={session} queue={queue} onQueue={setQueue} onSend={send} disabled={!session || writesLocked} />
+          <Composer key={`${session?.id}:${session?.branch_id}`} session={session} queue={queue} onQueue={setQueue} onSend={send} onSendFreeText={sendFreeText} clearFreeSignal={clearFreeSignal} disabled={!session || writesLocked} />
         </div>
-        <Inspector session={session} generation={generation} locked={writesLocked} onSwitch={requestSwitch} />
+        <Inspector session={session} generation={generation} inspector={inspector} inspectorScope={inspectorScope} onScopeChange={setInspectorScope} locked={writesLocked} onSwitch={requestSwitch} />
       </div>
-      <footer className="workspace-footer"><span>RP Engine / Workbench V0.1</span><span>Chỉ sử dụng trong môi trường riêng.</span></footer>
+      <footer className="workspace-footer"><span>RP Engine / Workbench V0.2</span><span>Chỉ sử dụng trong môi trường riêng.</span></footer>
     </main>
     <dialog ref={dialog} className="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-description" onClose={() => setConfirm(null)}>
       <h2 id="confirm-title">{confirm?.type === "switch" ? "Đổi nhánh câu chuyện?" : "Mở phiên mới?"}</h2>

@@ -167,6 +167,7 @@ def test_openrouter_terminal_tool_and_pinned_route(monkeypatch):
 @pytest.mark.parametrize(
     "model,setting,expected",
     [
+        ("z-ai/glm-5.3-flash", "medium", {"effort": "medium", "exclude": True}),
         ("openai/gpt-oss-20b", "low", {"effort": "low", "exclude": True}),
         ("openai/gpt-oss-120b", "high", {"effort": "high", "exclude": True}),
         ("deepseek/deepseek-v4.1-flash-1017", "off", {"enabled": False}),
@@ -368,6 +369,7 @@ def test_fenced_json_local_repair_is_strict():
     pytest.importorskip("google.genai")
     fenced_cand = f"  ```json\n{json.dumps(_CANDIDATE)}\n```  "
     fenced_msg = f"```\n{json.dumps(_MESSAGE)}\n```"
+    trailing_fence_msg = f"{json.dumps(_MESSAGE)}\n```"
     provider, _ = _mock_provider(
         router=lambda _request: httpx.Response(
             200, json=_call_openrouter_response({"content": fenced_cand})
@@ -379,12 +381,27 @@ def test_fenced_json_local_repair_is_strict():
             ),
         ),
     )
+    trailing_provider, _ = _mock_provider(
+        google=lambda _request: httpx.Response(
+            200,
+            json=_call_google_response(
+                [
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "text", "text": trailing_fence_msg}],
+                    }
+                ]
+            ),
+        ),
+    )
     assert asyncio.run(provider.cognize({})).payload == _CANDIDATE
     assert asyncio.run(provider.express({})).payload == _MESSAGE
+    assert asyncio.run(trailing_provider.express({})).payload == _MESSAGE
 
     extra_field = f"```json\n{json.dumps({**_CANDIDATE, 'extra': 1})}\n```"
     prose_wrapped = f"Đây là kết quả:\n```json\n{json.dumps(_CANDIDATE)}\n```"
-    for bad in (extra_field, prose_wrapped):
+    trailing_prose = f"{json.dumps(_CANDIDATE)}\nGiải thích thêm\n```"
+    for bad in (extra_field, prose_wrapped, trailing_prose):
         bad_provider, _ = _mock_provider(
             router=lambda _request, text=bad: httpx.Response(
                 200, json=_call_openrouter_response({"content": text})

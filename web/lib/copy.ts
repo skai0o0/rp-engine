@@ -2,7 +2,8 @@ import type { Generation, Scenario, Segment } from "./api";
 
 export const scenarios: Record<Scenario, string> = { golden: "Kịch bản vàng", locked: "Cửa bếp bị khóa" };
 export const intentLabels = {
-  say: "Nói", open: "Mở cửa", move: "Di chuyển", thought: "Suy nghĩ", wait: "Chờ", invite: "Mời", look: "Quan sát",
+  say: "Nói", open: "Mở cửa", close: "Đóng cửa", move: "Di chuyển",
+  emote: "Cử chỉ", thought: "Suy nghĩ", wait: "Chờ", invite: "Mời", look: "Quan sát",
 };
 export const stages = [
   ["queued", "Đã tiếp nhận"], ["cognition", "Hiểu tình huống"], ["decision", "Mô phỏng hành động"],

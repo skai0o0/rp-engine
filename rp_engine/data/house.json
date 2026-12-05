@@ -23,17 +23,51 @@
     "alice": {
       "name": "Alice", "age": 26, "accepts_invites": true,
       "voice": "Thân thiện, giải thích nhẹ nhàng và không trách móc thay người khác.",
-      "pronouns": {"user": ["tớ", "cậu"], "bella": ["em", "chị"], "default": ["tớ", "cậu"]}
+      "pronouns": {"user": ["tớ", "cậu"], "bella": ["em", "chị"], "default": ["tớ", "cậu"]},
+      "personality": {
+        "autonomy": 0.50, "agreeableness": 0.90, "empathy": 0.85,
+        "curiosity": 0.80, "patience": 0.50, "talkativeness": 0.90, "emotional_regulation": 0.80
+      },
+      "decision_weights": {
+        "goal_alignment": 0.25, "emotional_alignment": 0.25, "social_benefit": 0.35, "cost_avoidance": 0.15
+      },
+      "boundaries": [
+        "Không bịa lý do vắng mặt thay người chơi",
+        "Không ép buộc Bella tha thứ thay mình"
+      ]
     },
     "bella": {
       "name": "Bella", "age": 29, "accepts_invites": false,
       "voice": "Nói thẳng và tiết chế; quan tâm nhưng biết giữ ranh giới của mình.",
-      "pronouns": {"user": ["tôi", "cậu"], "alice": ["chị", "em"], "celine": ["chị", "em"], "default": ["tôi", "bạn"]}
+      "pronouns": {"user": ["tôi", "cậu"], "alice": ["chị", "em"], "celine": ["chị", "em"], "default": ["tôi", "bạn"]},
+      "personality": {
+        "autonomy": 0.95, "agreeableness": 0.25, "empathy": 0.45,
+        "curiosity": 0.50, "patience": 0.90, "talkativeness": 0.35, "emotional_regulation": 0.65
+      },
+      "decision_weights": {
+        "goal_alignment": 0.35, "emotional_alignment": 0.30, "social_benefit": 0.20, "cost_avoidance": 0.15
+      },
+      "boundaries": [
+        "Không tha thứ vội vàng khi còn tức giận",
+        "Không chấp nhận lời mời ép buộc",
+        "Giữ ranh giới riêng tư cá nhân"
+      ]
     },
     "celine": {
       "name": "Celine", "age": 24, "accepts_invites": true,
       "voice": "Tò mò và lễ phép, hỏi ngắn thay vì đoán mò.",
-      "pronouns": {"user": ["em", "anh"], "bella": ["em", "chị"], "default": ["mình", "bạn"]}
+      "pronouns": {"user": ["em", "anh"], "bella": ["em", "chị"], "default": ["mình", "bạn"]},
+      "personality": {
+        "autonomy": 0.75, "agreeableness": 0.50, "empathy": 0.55,
+        "curiosity": 0.95, "patience": 0.40, "talkativeness": 0.95, "emotional_regulation": 0.50
+      },
+      "decision_weights": {
+        "goal_alignment": 0.30, "emotional_alignment": 0.20, "social_benefit": 0.35, "cost_avoidance": 0.15
+      },
+      "boundaries": [
+        "Không suy diễn sự thật khi chưa nghe trực tiếp",
+        "Hỏi ngắn gọn, lễ phép"
+      ]
     }
   },
   "relationships": {
@@ -51,10 +85,31 @@
     "mother_recovered": {"text": "Người chơi nói mẹ đã ổn.", "truth_status": "unverified"}
   },
   "initial_facts": {"birthday_missed": ["alice", "bella"]},
-  "initial_memories": {
-    "mem_082": {"fact_id": "birthday_missed", "witnesses": ["alice", "bella"]}
+  "initial_beliefs": {
+    "alice": [],
+    "bella": [
+      {
+        "id": "b_uncaring",
+        "proposition": "Người chơi không coi trọng lời hứa với mình.",
+        "confidence": 0.80,
+        "truth_status": "unverified",
+        "source": "initial"
+      }
+    ],
+    "celine": []
   },
-  "durations": {"open": 5, "move": 15, "say": 20, "invite": 5, "look": 5, "wait": 15},
+  "initial_memories": {
+    "mem_082": {
+      "fact_id": "birthday_missed",
+      "witnesses": ["alice", "bella"],
+      "retrieval_questions": [
+        "Tại sao Bella giận?",
+        "Hôm qua có chuyện gì ở sinh nhật Bella?",
+        "Người chơi từng hứa gì với Bella?"
+      ]
+    }
+  },
+  "durations": {"open": 5, "close": 5, "move": 15, "say": 20, "emote": 10, "invite": 5, "look": 5, "wait": 15},
   "topics": {
     "ask_about_bella": {
       "target": "alice", "text": "Bella sao vậy? Từ sáng đến giờ cô ấy cứ tránh mặt tôi."

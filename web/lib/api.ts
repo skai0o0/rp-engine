@@ -1,12 +1,13 @@
 export type Scenario = "golden" | "locked";
 export type Mode = "mock" | "live";
-export type Intent = "open" | "move" | "say" | "thought" | "wait" | "invite" | "look";
+export type Intent = "open" | "close" | "move" | "say" | "emote" | "thought" | "wait" | "invite" | "look";
 export type Segment = { kind: Intent; target?: string; text?: string; topic?: string };
 export type DoorExit = { id: string; label: string; door_id: string | null; door_state: string | null };
 export type Actor = { id: string; name: string };
 export type Scene = { location: string; clock: string; exits: DoorExit[]; nearby: Actor[] };
 export type Message = { speaker_id: string; speaker: string; text: string; kind: string };
 export type Branch = { id: string; label: string; version: number };
+export type TurnHistoryItem = { id: string; version: number; api_calls: number; can_retry: boolean; retry_of: string | null };
 export type Generation = {
   id: string;
   status: "running" | "committed" | "failed";
@@ -26,6 +27,43 @@ export type Session = {
   branches: Branch[];
   active_generation: Generation | null;
   last_generation?: Generation | null;
+  turn_history?: TurnHistoryItem[];
+};
+export type InspectorCharacter = {
+  id: string;
+  name: string;
+  location: string;
+  location_id: string;
+  relationships: Record<string, number>;
+  knowledge: { id: string; text: string; truth_status: string; acquisition: string }[];
+  beliefs: { id: string; proposition: string; confidence: number; truth_status: string; source?: string }[];
+  open_questions: { id: string; text: string; status: string }[];
+  memory_count: number;
+  recent_memories: { id: string; turn: number; content: string; recall_strength: number }[];
+};
+export type InspectorDecision = {
+  npc_id: string;
+  intent: string;
+  target_id: string;
+  selected: boolean;
+  is_preset: boolean;
+  directly_addressed: boolean;
+  utility_score: number;
+  speaker_score: number;
+  memory_ids: string[];
+  applied_emotion_deltas: Record<string, number>;
+};
+export type InspectorData = {
+  branch_id: string;
+  version: number;
+  clock: string;
+  characters: InspectorCharacter[];
+  last_decision: InspectorDecision[];
+  last_metrics: {
+    elapsed_ms?: number;
+    cognition?: Record<string, unknown>;
+    expression?: Record<string, unknown>;
+  };
 };
 
 const safeErrors: Record<string, string> = {
@@ -108,11 +146,15 @@ function parseSession(data: Session): Session {
       !data.scene || !Array.isArray(data.scene.exits) || !Array.isArray(data.scene.nearby) ||
       !Array.isArray(data.messages) || !Array.isArray(data.branches)) throw new ApiError(502, "invalid_response");
   return { ...data, active_generation: data.active_generation ? parseGeneration(data.active_generation) : null,
-    last_generation: data.last_generation ? parseGeneration(data.last_generation) : null };
+    last_generation: data.last_generation ? parseGeneration(data.last_generation) : null,
+    turn_history: Array.isArray(data.turn_history) ? data.turn_history : [] };
 }
 
-export type TurnRequest = { client_request_id: string; expected_state_version: number; branch_id: string; segments: Segment[] };
-export type RetryRequest = Omit<TurnRequest, "segments">;
+export type TurnRequest = { client_request_id: string; expected_state_version: number; branch_id: string } & (
+  | { segments: Segment[] }
+  | { raw_text: string; default_target?: string }
+);
+export type RetryRequest = { client_request_id: string; expected_state_version: number; branch_id: string };
 export type SwitchRequest = { branch_id: string; expected_branch_id: string; expected_state_version: number };
 const sessionPath = (sid: string) => `sessions/${encodeURIComponent(sid)}`;
 const generationPath = (sid: string, gid: string) => `${sessionPath(sid)}/generations/${encodeURIComponent(gid)}`;
@@ -121,6 +163,7 @@ export const api = {
   health: (signal?: AbortSignal) => json<{ status: "ok"; mode: Mode }>("health", undefined, signal),
   create: (scenario: Scenario) => json<Session>("sessions", { scenario }).then(parseSession),
   session: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), undefined, signal).then(parseSession),
+  inspector: (id: string, signal?: AbortSignal) => json<InspectorData>(`${sessionPath(id)}/inspector`, undefined, signal),
   turn: (id: string, body: TurnRequest) => json(`${sessionPath(id)}/turns`, body).then(parseGeneration),
   retry: (id: string, gen: string, body: RetryRequest) => json(`${generationPath(id, gen)}/retry`, body).then(parseGeneration),
   switch: (id: string, body: SwitchRequest) => json<Session>(`${sessionPath(id)}/branches/switch`, body).then(parseSession),

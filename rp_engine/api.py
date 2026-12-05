@@ -11,7 +11,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import RetryRequest, SessionCreate, SwitchRequest, TurnRequest
-from .service import Backend, MockBackend, TurnError, TurnService, public_generation, public_session
+from .service import (
+    Backend,
+    MockBackend,
+    TurnError,
+    TurnService,
+    public_generation,
+    public_inspector,
+    public_session,
+)
 from .store import Store, StoreError
 from .world import initial_state
 
@@ -64,7 +72,7 @@ def create_app(
         finally:
             await app.state.service.close()
 
-    app = FastAPI(title="RP Engine", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="RP Engine", version="0.2.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.middleware("http")
@@ -130,6 +138,10 @@ def create_app(
     @app.get(router + "/sessions/{session_id}")
     async def read_session(session_id: str):
         return public_session(app.state.service.store.session(session_id))
+
+    @app.get(router + "/sessions/{session_id}/inspector")
+    async def read_inspector(session_id: str):
+        return public_inspector(app.state.service.store.inspector(session_id))
 
     @app.post(router + "/sessions/{session_id}/turns", status_code=202)
     async def new_turn(session_id: str, body: TurnRequest):

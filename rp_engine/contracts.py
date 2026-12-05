@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 Key = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_.:-]{1,80}$")]
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
 Intent = Literal["acknowledge", "explain", "ask", "respond", "decline", "reassure", "listen"]
 
@@ -12,18 +13,18 @@ class Contract(BaseModel):
 
 
 class Segment(Contract):
-    kind: Literal["open", "move", "say", "thought", "wait", "invite", "look"]
+    kind: Literal["open", "close", "move", "say", "emote", "thought", "wait", "invite", "look"]
     target: Key | None = None
     text: Text | None = None
     topic: Key | None = None
 
     @model_validator(mode="after")
     def check_fields(self):
-        if self.kind in {"open", "move", "invite"} and not self.target:
+        if self.kind in {"open", "close", "move", "invite"} and not self.target:
             raise ValueError("target is required")
-        if self.kind in {"say", "thought"} and not self.text:
+        if self.kind in {"say", "emote", "thought"} and not self.text:
             raise ValueError("text is required")
-        if self.text and self.kind not in {"say", "thought"}:
+        if self.text and self.kind not in {"say", "emote", "thought"}:
             raise ValueError("text is not allowed for physical actions")
         if self.topic and self.kind != "say":
             raise ValueError("topic is only allowed on dialogue")
@@ -43,7 +44,17 @@ class RetryRequest(Contract):
 
 
 class TurnRequest(RetryRequest):
-    segments: list[Segment] = Field(min_length=1, max_length=12)
+    segments: list[Segment] | None = Field(default=None, min_length=1, max_length=12)
+    raw_text: Text | None = None
+    default_target: Key | None = None
+
+    @model_validator(mode="after")
+    def check_mode(self):
+        if (self.segments is None) == (self.raw_text is None):
+            raise ValueError("Provide either segments or raw_text")
+        if self.raw_text is None and self.default_target is not None:
+            raise ValueError("default_target is only allowed with raw_text")
+        return self
 
 
 class SwitchRequest(Contract):
@@ -52,11 +63,34 @@ class SwitchRequest(Contract):
     expected_state_version: int = Field(ge=0)
 
 
+class ActionScores(Contract):
+    goal_alignment: float = Field(default=0.5, ge=0.0, le=1.0)
+    emotional_alignment: float = Field(default=0.5, ge=0.0, le=1.0)
+    social_benefit: float = Field(default=0.5, ge=0.0, le=1.0)
+    personal_cost: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class EmotionDelta(Contract):
+    metric: Literal["anger", "trust", "concern", "curiosity"]
+    delta: float = Field(ge=-0.5, le=0.5)
+
+
+class BeliefProposal(Contract):
+    proposition: ShortText
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
 class Candidate(Contract):
     npc_id: Key
     intent: Intent
     evidence_ids: list[Key] = Field(max_length=12)
     fact_ids: list[Key] = Field(max_length=5)
+    target_id: Key = "user"
+    cue: str = Field(default="", max_length=240)
+    scores: ActionScores = Field(default_factory=ActionScores)
+    emotion_deltas: list[EmotionDelta] = Field(default_factory=list, max_length=4)
+    belief_proposals: list[BeliefProposal] = Field(default_factory=list, max_length=2)
+    new_questions: list[ShortText] = Field(default_factory=list, max_length=2)
 
 
 class CognitiveProposal(Contract):

@@ -206,6 +206,50 @@ class Store:
             raise RuntimeError("Missing referenced snapshot.")
         return row
 
+    @staticmethod
+    def _branch_history(
+        db: sqlite3.Connection, session_id: str, branch_id: str, max_version: int
+    ) -> list[dict]:
+        segments = []
+        seen = set()
+        cur_branch: str | None = branch_id
+        max_ver = max_version
+        while cur_branch and cur_branch not in seen:
+            seen.add(cur_branch)
+            row = db.execute(
+                "SELECT parent_branch_id, parent_version FROM branches WHERE session_id = ? AND id = ?",
+                (session_id, cur_branch),
+            ).fetchone()
+            if row is None:
+                break
+            parent_ver = row["parent_version"] or 0
+            gens = db.execute(
+                """SELECT id, result_version, result_branch_id, status, api_calls, retry_of, plan
+                   FROM generations
+                   WHERE session_id = ? AND status = 'committed'
+                     AND result_branch_id = ? AND result_version > ? AND result_version <= ?
+                   ORDER BY result_version ASC""",
+                (session_id, cur_branch, parent_ver, max_ver),
+            ).fetchall()
+            segments.append(list(gens))
+            cur_branch = row["parent_branch_id"]
+            max_ver = parent_ver
+        history = []
+        for group in reversed(segments):
+            for gen in group:
+                history.append(
+                    {
+                        "id": gen["id"],
+                        "version": gen["result_version"],
+                        "branch_id": gen["result_branch_id"],
+                        "status": gen["status"],
+                        "api_calls": gen["api_calls"],
+                        "retry_of": gen["retry_of"],
+                        "plan": json.loads(gen["plan"]) if gen["plan"] is not None else None,
+                    }
+                )
+        return history
+
     def _session_view(self, db: sqlite3.Connection, session_id: str) -> dict:
         head = self._head(db, session_id)
         branch_id, version = head["active_branch_id"], head["version"]
@@ -232,6 +276,7 @@ class Store:
             "branches": [dict(branch) for branch in branches],
             "active_generation": self._generation_view(active) if active is not None else None,
             "last_generation": self._generation_view(last) if last is not None else None,
+            "turn_history": self._branch_history(db, session_id, branch_id, version),
         }
 
     def create_session(self, scenario: str, state: dict) -> dict:
@@ -249,6 +294,29 @@ class Store:
     def session(self, session_id: str) -> dict:
         with self._transaction() as db:
             return self._session_view(db, session_id)
+
+    def snapshot_state(self, session_id: str, branch_id: str, version: int) -> dict:
+        with self._transaction() as db:
+            self._head(db, session_id)
+            row = db.execute(
+                """SELECT s.state FROM snapshots s
+                   JOIN branches b ON b.id = s.branch_id
+                   WHERE b.session_id = ? AND s.branch_id = ? AND s.version = ?""",
+                (session_id, branch_id, version),
+            ).fetchone()
+            if row is None:
+                raise StoreError("stale_version", 409, "The active branch or version changed.")
+            return json.loads(row["state"])
+
+    def inspector(self, session_id: str) -> dict:
+        with self._transaction() as db:
+            view = self._session_view(db, session_id)
+            return {
+                "branch_id": view["branch_id"],
+                "version": view["version"],
+                "state": view["state"],
+                "last_generation": view["last_generation"],
+            }
 
     def generation(self, session_id: str, generation_id: str) -> dict:
         with self._transaction() as db:

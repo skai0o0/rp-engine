@@ -253,3 +253,47 @@ def test_historical_retry_truncates_transcript_and_keeps_old_branch(tmp_path):
         )
         assert reply.status_code == 200
         assert reply.json()["messages"] == s2["messages"]
+
+
+def test_free_text_close_door_and_inspector_isolation(tmp_path):
+    path_db = tmp_path / "v02.sqlite3"
+    backend = SpyBackend()
+    with client(path_db, backend) as c:
+        s0, url = new(c)
+        gid1 = c.post(
+            url + "/turns",
+            json={
+                **request_meta(s0, "free-1"),
+                "raw_text": '*mở cửa bếp, đi vào nhà bếp* (CANARY_THOUGHT_V02) "Chào Bella!"',
+            },
+        ).json()["id"]
+        g1, s1 = settle(c, url, gid1)
+        assert g1["status"] == "committed" and g1["api_calls"] == 2
+        assert s1["scene"]["location"] == "Nhà bếp"
+        assert len(s1["turn_history"]) == 1 and s1["turn_history"][0]["id"] == gid1
+        assert "CANARY_THOUGHT_V02" not in repr((backend.cognition, backend.writer, s1))
+
+        # Closing the kitchen door and stepping back out isolates subsequent speech in living_room.
+        gid2 = c.post(
+            url + "/turns",
+            json={
+                **request_meta(s1, "free-2"),
+                "raw_text": '*đi ra phòng khách, đóng cửa bếp* *mỉm cười* "Alice ơi, tớ quay lại rồi."',
+            },
+        ).json()["id"]
+        g2, s2 = settle(c, url, gid2)
+        assert g2["status"] == "committed"
+        assert s2["scene"]["location"] == "Phòng khách"
+        assert s2["scene"]["exits"][0]["door_state"] == "closed"
+        assert any(m["kind"] == "action" and m["text"] == "mỉm cười" for m in s2["messages"])
+        assert len(s2["turn_history"]) == 2
+
+        insp = c.get(url + "/inspector").json()
+        assert insp["version"] == 2
+        assert len(insp["characters"]) == 3
+        bella = next(ch for ch in insp["characters"] if ch["id"] == "bella")
+        alice = next(ch for ch in insp["characters"] if ch["id"] == "alice")
+        assert all("Alice ơi" not in m["content"] for m in bella["recent_memories"])
+        assert any("Alice ơi" in m["content"] for m in alice["recent_memories"])
+        assert "CANARY_THOUGHT_V02" not in repr(insp)
+    assert b"CANARY_THOUGHT_V02" not in path_db.read_bytes()

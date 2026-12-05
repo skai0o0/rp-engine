@@ -12,10 +12,12 @@ from unicodedata import normalize
 from pydantic import ValidationError
 
 from .contracts import CognitiveProposal, ExpressionOutput, RetryRequest, TurnRequest
+from .memory import apply_memory_decay, normalize_memory, record_turn_memories
+from .parser import parse_free_text
 from .providers import ModelResult as Result
 from .providers import ProviderError
 from .store import Store, StoreError
-from .world import mock_proposal, plan_turn, project_turn, public_scene
+from .world import _world, mock_proposal, plan_turn, project_turn, public_scene
 
 log = logging.getLogger(__name__)
 
@@ -148,6 +150,92 @@ def public_session(data: dict) -> dict:
         "branches": data["branches"],
         "active_generation": public_generation(data.get("active_generation")),
         "last_generation": public_generation(data.get("last_generation")),
+        "turn_history": [
+            {
+                "id": item["id"],
+                "version": item["version"],
+                "api_calls": item["api_calls"],
+                "can_retry": _has_retryable_plan(item.get("plan")),
+                "retry_of": item["retry_of"],
+            }
+            for item in data.get("turn_history") or []
+        ],
+    }
+
+
+def public_inspector(data: dict) -> dict:
+    state = data["state"]
+    world = _world()
+    last_gen = data.get("last_generation")
+    seconds = int(state.get("clock_seconds", 0)) % 86400
+    clock = f"{seconds // 3600:02}:{seconds % 3600 // 60:02}:{seconds % 60:02}"
+
+    memories_raw = state.get("memories") or {}
+    characters = []
+    for npc_id, cfg in world["actors"].items():
+        loc_id = state["positions"][npc_id]
+        loc_name = world["locations"][loc_id]["name"]
+        npc_mems = sorted(
+            (
+                normalize_memory(mem_id, raw, world)
+                for mem_id, raw in memories_raw.items()
+                if npc_id in raw.get("witnesses", [])
+            ),
+            key=lambda mem: (-mem["turn"], mem["id"]),
+        )
+        knowledge_list = [
+            {
+                "id": fact_id,
+                "text": world["fact_catalog"].get(fact_id, {}).get("text", fact_id),
+                "truth_status": world["fact_catalog"]
+                .get(fact_id, {})
+                .get("truth_status", "confirmed"),
+                "acquisition": rec.get("acquisition", "unknown"),
+            }
+            for fact_id, rec in (state.get("knowledge", {}).get(npc_id) or {}).items()
+        ]
+        open_qs = [
+            {"id": qid, "text": q["text"], "status": q["status"]}
+            for qid, q in (state.get("open_questions", {}).get(npc_id) or {}).items()
+        ]
+        characters.append(
+            {
+                "id": npc_id,
+                "name": cfg["name"],
+                "location": loc_name,
+                "location_id": loc_id,
+                "relationships": deepcopy(state["relationships"][npc_id]),
+                "knowledge": knowledge_list,
+                "beliefs": deepcopy((state.get("beliefs") or {}).get(npc_id, [])),
+                "open_questions": open_qs,
+                "memory_count": len(npc_mems),
+                "recent_memories": [
+                    {
+                        "id": mem["id"],
+                        "turn": mem["turn"],
+                        "content": mem["content"],
+                        "recall_strength": mem["recall_strength"],
+                    }
+                    for mem in npc_mems[:5]
+                ],
+            }
+        )
+
+    last_decision = []
+    if (
+        last_gen
+        and isinstance(last_gen.get("plan"), dict)
+        and isinstance(last_gen["plan"].get("expression"), dict)
+    ):
+        last_decision = deepcopy(last_gen["plan"]["expression"].get("trace") or [])
+
+    return {
+        "branch_id": data["branch_id"],
+        "version": data["version"],
+        "clock": clock,
+        "characters": characters,
+        "last_decision": last_decision,
+        "last_metrics": deepcopy((last_gen or {}).get("metrics") or {}),
     }
 
 
@@ -214,7 +302,7 @@ def render_batch(context: dict, written: ExpressionOutput) -> list[dict]:
             row["speaker_id"],
             row["speaker"],
             row["text"],
-            "user" if row["speaker_id"] == "user" else "system",
+            row.get("kind") or ("user" if row["speaker_id"] == "user" else "system"),
         )
         for row in context.get("transcript", [])
         if _visible_to_player(row)
@@ -246,15 +334,22 @@ class TurnService:
     def submit(
         self, session_id: str, req: TurnRequest | RetryRequest, retry_of: str | None = None
     ) -> dict:
-        segments = (
-            [
-                segment.model_dump(exclude_none=True)
-                for segment in req.segments
-                if segment.kind != "thought"
-            ]
-            if isinstance(req, TurnRequest)
-            else []
-        )
+        if isinstance(req, TurnRequest):
+            if req.raw_text is not None:
+                base_state = self.store.snapshot_state(
+                    session_id, req.branch_id, req.expected_state_version
+                )
+                segments = parse_free_text(
+                    req.raw_text, _world(), base_state, default_target=req.default_target
+                )
+            else:
+                segments = [
+                    segment.model_dump(exclude_none=True)
+                    for segment in (req.segments or [])
+                    if segment.kind != "thought"
+                ]
+        else:
+            segments = []
         if not segments and retry_of is None:
             raise TurnError("no_public_intent")
         fingerprint = hashlib.sha256(
@@ -350,7 +445,29 @@ class TurnService:
                     report("validation")
                     written = ExpressionOutput(messages=[])
                 batch = render_batch(expression, written)
-                self.store.finish(session_id, gen_id, plan["state"], batch)
+                committed_state = deepcopy(plan["state"])
+                visible_npc_texts = [item["text"] for item in batch if item["kind"] == "npc"]
+                visible_idx = 0
+                npc_texts: dict[str, str] = {}
+                for step, msg in zip(expression["steps"], written.messages, strict=True):
+                    if _visible_to_player(step):
+                        npc_texts[step["step_id"]] = visible_npc_texts[visible_idx]
+                        visible_idx += 1
+                    else:
+                        npc_texts[step["step_id"]] = msg.text
+                base_clock = int(
+                    self.store.base_state(session_id, gen_id)["state"].get("clock_seconds", 0)
+                )
+                elapsed_seconds = max(0, int(committed_state.get("clock_seconds", 0)) - base_clock)
+                record_turn_memories(
+                    _world(),
+                    committed_state,
+                    user_entries=expression.get("user_entries") or [],
+                    npc_steps=expression["steps"],
+                    npc_texts=npc_texts,
+                )
+                apply_memory_decay(committed_state, elapsed_seconds)
+                self.store.finish(session_id, gen_id, committed_state, batch)
                 return
         except asyncio.CancelledError:
             code = "interrupted"
