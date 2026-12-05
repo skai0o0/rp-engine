@@ -85,6 +85,20 @@ CREATE TABLE IF NOT EXISTS acc_branch_states (
     cognition_hash TEXT NOT NULL DEFAULT '',
     runtime_state TEXT NOT NULL DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS events (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    branch_id TEXT NOT NULL REFERENCES branches(id),
+    turn INTEGER NOT NULL,
+    world_clock INTEGER NOT NULL,
+    actor_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL,
+    witnesses TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_branch_turn ON events(session_id, branch_id, turn);
 """
 
 _PROGRESS_STAGES = {"queued", "cognition", "decision", "expression", "validation"}
@@ -375,6 +389,7 @@ class Store:
             self._head(db, session_id)
             self._require_idle(db, session_id)
             db.execute("PRAGMA defer_foreign_keys = ON")
+            db.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
             db.execute("DELETE FROM acc_branch_states WHERE session_id = ?", (session_id,))
             db.execute("DELETE FROM generations WHERE session_id = ?", (session_id,))
             db.execute(
@@ -556,7 +571,13 @@ class Store:
                 raise StoreError("plan_conflict", 409, "The generation already has a saved plan.")
 
     def finish(
-        self, session_id: str, generation_id: str, state: dict, messages: list[dict]
+        self,
+        session_id: str,
+        generation_id: str,
+        state: dict,
+        messages: list[dict],
+        *,
+        events: list[dict] | None = None,
     ) -> dict:
         state_json = _json(state)
         with self._transaction(write=True) as db:
@@ -632,7 +653,99 @@ class Store:
                        result_branch_id = ?, result_version = ? WHERE id = ?""",
                 (branch_id, new_version, generation_id),
             )
+            turn_num = int(state.get("turn", 0))
+            clock_num = int(state.get("clock_seconds", 0))
+            for ev in events or []:
+                kind = str(ev.get("kind") or "")
+                if not kind or kind == "thought":
+                    continue
+                db.execute(
+                    """INSERT INTO events (
+                           id, session_id, branch_id, turn, world_clock,
+                           actor_id, kind, location, payload, witnesses
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        str(ev.get("id") or uuid4().hex),
+                        session_id,
+                        branch_id,
+                        int(ev.get("turn", turn_num)),
+                        int(ev.get("world_clock", clock_num)),
+                        str(ev.get("actor_id") or "system"),
+                        kind,
+                        str(ev.get("location") or ""),
+                        _json(ev.get("payload") or {}),
+                        _json(list(ev.get("witnesses") or [])),
+                    ),
+                )
             return self._generation_view(self._attempt(db, session_id, generation_id))
+
+    def list_events(
+        self, session_id: str, branch_id: str | None = None, *, limit: int = 50
+    ) -> list[dict]:
+        with self._transaction() as db:
+            head = self._head(db, session_id)
+            target_branch = branch_id or head["active_branch_id"]
+            exists = db.execute(
+                "SELECT 1 FROM branches WHERE session_id = ? AND id = ?",
+                (session_id, target_branch),
+            ).fetchone()
+            if exists is None:
+                raise StoreError("branch_not_found", 404, "Branch not found.")
+
+            segments: list[list[sqlite3.Row]] = []
+            seen: set[str] = set()
+            cur_branch: str | None = target_branch
+            max_turn: int | None = None
+            while cur_branch and cur_branch not in seen:
+                seen.add(cur_branch)
+                row = db.execute(
+                    "SELECT parent_branch_id, parent_version FROM branches WHERE session_id = ? AND id = ?",
+                    (session_id, cur_branch),
+                ).fetchone()
+                if row is None:
+                    break
+                parent_ver = int(row["parent_version"] or 0)
+                min_turn = 0
+                if row["parent_branch_id"] is not None:
+                    fork_snap = self._snapshot(db, row["parent_branch_id"], parent_ver)
+                    min_turn = int(json.loads(fork_snap["state"]).get("turn", 0))
+                if max_turn is None:
+                    ev_rows = db.execute(
+                        """SELECT * FROM events
+                           WHERE session_id = ? AND branch_id = ? AND turn > ?
+                           ORDER BY turn ASC, sequence ASC""",
+                        (session_id, cur_branch, min_turn),
+                    ).fetchall()
+                else:
+                    ev_rows = db.execute(
+                        """SELECT * FROM events
+                           WHERE session_id = ? AND branch_id = ? AND turn > ? AND turn <= ?
+                           ORDER BY turn ASC, sequence ASC""",
+                        (session_id, cur_branch, min_turn, max_turn),
+                    ).fetchall()
+                segments.append(list(ev_rows))
+                cur_branch = row["parent_branch_id"]
+                max_turn = min_turn if cur_branch else None
+
+            ordered: list[dict] = []
+            for group in reversed(segments):
+                for r in group:
+                    ordered.append(
+                        {
+                            "sequence": r["sequence"],
+                            "id": r["id"],
+                            "session_id": r["session_id"],
+                            "branch_id": r["branch_id"],
+                            "turn": r["turn"],
+                            "world_clock": r["world_clock"],
+                            "actor_id": r["actor_id"],
+                            "kind": r["kind"],
+                            "location": r["location"],
+                            "payload": json.loads(r["payload"]),
+                            "witnesses": json.loads(r["witnesses"]),
+                        }
+                    )
+            return ordered[-max(1, limit) :]
 
     def fail(self, session_id: str, generation_id: str, error: str) -> dict:
         with self._transaction(write=True) as db:

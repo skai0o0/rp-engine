@@ -203,8 +203,23 @@ def _validate_activation_node(node: object, depth: int = 0) -> list[str]:
         "activity",
         "speaker",
         "recursive",
+        "time",
+        "goal",
+        "plot",
+        "action",
+        "probability",
     }:
         return [f"unknown_trigger_type:{t}"]
+    if t == "probability":
+        chance = node.get("chance", 0.5)
+        if not isinstance(chance, (int, float)) or not 0.0 <= float(chance) <= 1.0:
+            return ["invalid_probability_chance"]
+    if t == "time":
+        for bound in ("min_hour", "max_hour"):
+            if bound in node and (
+                not isinstance(node[bound], (int, float)) or not 0 <= int(node[bound]) <= 23
+            ):
+                return ["invalid_time_hour"]
     if t == "regex":
         pattern = node.get("pattern")
         if not isinstance(pattern, str) or not pattern or len(pattern) > 120:
@@ -500,27 +515,41 @@ def evaluate_activation(
     active_speaker_id: str | None = None,
     activated_ids: set[str] | None = None,
     activated_folded: str = "",
+    world_clock: int = 0,
+    goals: dict[str, list[dict[str, Any]]] | None = None,
+    plot_threads: list[dict[str, Any]] | None = None,
+    active_action: str | None = None,
+    turn: int = 0,
+    branch_id: str | None = None,
+    entry_id: str = "",
 ) -> bool | None:
     """Tri-valued (True / False / None=unknown) typed condition tree evaluator."""
     if not node:
         return True
+    sub_kwargs = {
+        "authorized_text": authorized_text,
+        "authorized_folded": authorized_folded,
+        "authorized_entities": authorized_entities,
+        "actor_id": actor_id,
+        "actor_loc": actor_loc,
+        "user_loc": user_loc,
+        "relationships": relationships,
+        "activities": activities,
+        "active_speaker_id": active_speaker_id,
+        "activated_ids": activated_ids,
+        "activated_folded": activated_folded,
+        "world_clock": world_clock,
+        "goals": goals,
+        "plot_threads": plot_threads,
+        "active_action": active_action,
+        "turn": turn,
+        "branch_id": branch_id,
+        "entry_id": entry_id,
+    }
     if "all" in node:
         saw_unknown = False
         for child in node["all"]:
-            res = evaluate_activation(
-                child,
-                authorized_text=authorized_text,
-                authorized_folded=authorized_folded,
-                authorized_entities=authorized_entities,
-                actor_id=actor_id,
-                actor_loc=actor_loc,
-                user_loc=user_loc,
-                relationships=relationships,
-                activities=activities,
-                active_speaker_id=active_speaker_id,
-                activated_ids=activated_ids,
-                activated_folded=activated_folded,
-            )
+            res = evaluate_activation(child, **sub_kwargs)
             if res is False:
                 return False
             if res is None:
@@ -530,20 +559,7 @@ def evaluate_activation(
     if "any" in node:
         saw_unknown = False
         for child in node["any"]:
-            res = evaluate_activation(
-                child,
-                authorized_text=authorized_text,
-                authorized_folded=authorized_folded,
-                authorized_entities=authorized_entities,
-                actor_id=actor_id,
-                actor_loc=actor_loc,
-                user_loc=user_loc,
-                relationships=relationships,
-                activities=activities,
-                active_speaker_id=active_speaker_id,
-                activated_ids=activated_ids,
-                activated_folded=activated_folded,
-            )
+            res = evaluate_activation(child, **sub_kwargs)
             if res is True:
                 return True
             if res is None:
@@ -551,20 +567,7 @@ def evaluate_activation(
         return None if saw_unknown else False
 
     if "not" in node:
-        res = evaluate_activation(
-            node["not"],
-            authorized_text=authorized_text,
-            authorized_folded=authorized_folded,
-            authorized_entities=authorized_entities,
-            actor_id=actor_id,
-            actor_loc=actor_loc,
-            user_loc=user_loc,
-            relationships=relationships,
-            activities=activities,
-            active_speaker_id=active_speaker_id,
-            activated_ids=activated_ids,
-            activated_folded=activated_folded,
-        )
+        res = evaluate_activation(node["not"], **sub_kwargs)
         return None if res is None else (not res)
 
     t = node.get("type")
@@ -626,6 +629,65 @@ def evaluate_activation(
             return True
         kws = [fold_vi(str(k)) for k in (node.get("keywords") or []) if str(k).strip()]
         return bool(kws and any(kw in activated_folded for kw in kws))
+    if t == "time":
+        hour = (int(world_clock) % 86400) // 3600
+        if "min_hour" in node and hour < int(node["min_hour"]):
+            return False
+        if "max_hour" in node and hour > int(node["max_hour"]):
+            return False
+        if period := node.get("period"):
+            if period == "morning":
+                return 5 <= hour <= 11
+            if period == "afternoon":
+                return 12 <= hour <= 17
+            if period == "evening":
+                return 18 <= hour <= 21
+            if period == "night":
+                return hour >= 22 or hour <= 4
+            return False
+        return True
+    if t == "goal":
+        actor_goals = [
+            g for g in ((goals or {}).get(actor_id) or []) if g.get("status") == "active"
+        ]
+        if not actor_goals:
+            return False
+        gid = node.get("goal_id") or node.get("equals")
+        if gid:
+            return any(str(g.get("id")) == str(gid) for g in actor_goals)
+        if contains := node.get("contains"):
+            needle = fold_vi(str(contains))
+            return any(needle in fold_vi(str(g.get("text") or "")) for g in actor_goals)
+        return True
+    if t == "plot":
+        threads = list(plot_threads or [])
+        if not threads:
+            return False
+        pid = node.get("plot_id") or node.get("equals")
+        req_status = node.get("status")
+        for row in threads:
+            if not isinstance(row, dict):
+                continue
+            if pid and str(row.get("id")) != str(pid):
+                continue
+            if req_status and str(row.get("status")) != str(req_status):
+                continue
+            return True
+        return False
+    if t == "action":
+        if not active_action:
+            return None
+        allowed = {str(x) for x in (node.get("in") or [])}
+        if node.get("equals"):
+            allowed.add(str(node["equals"]))
+        return active_action in allowed if allowed else True
+    if t == "probability":
+        chance = float(node.get("chance", 0.5))
+        digest = hashlib.sha256(
+            f"{turn}:{branch_id or 'main'}:{entry_id}:{actor_id}".encode()
+        ).digest()
+        roll = int.from_bytes(digest[:4], "big") / float(1 << 32)
+        return roll < chance
     return None
 
 
@@ -690,12 +752,15 @@ def compile_acc_stage(
     max_entry_tok = int(limits["max_tokens_per_entry"])
     max_depth = int(limits["max_recursive_depth"])
     turn = int(state.get("turn", 0))
+    world_clock = int(state.get("clock_seconds", 0))
     world_id = str(state.get("world_id") or world.get("id", "house"))
     positions = state.get("positions") or {}
     user_id = world.get("player", {}).get("id", "user")
     user_loc = positions.get(user_id)
     relationships = state.get("relationships") or {}
     activities = state.get("activities") or {}
+    goals = state.get("goals") or {}
+    plot_threads = state.get("plot_threads") or []
 
     per_actor: dict[str, list[dict[str, Any]]] = {}
     activated_trace: list[dict[str, Any]] = []
@@ -711,6 +776,7 @@ def compile_acc_stage(
         auth_entities = set(auth.get("entities") or [])
         actor_loc = str(auth.get("location") or positions.get(actor_id) or "")
         active_speaker = str(auth.get("speaker_id") or actor_id) if stage == "expression" else None
+        active_action = str(auth.get("action") or "") or None
 
         candidates: list[tuple[dict[str, Any], str]] = []
         eligible_entries: list[dict[str, Any]] = []
@@ -803,6 +869,13 @@ def compile_acc_stage(
                 active_speaker_id=active_speaker,
                 activated_ids=visited_ids,
                 activated_folded=activated_folded,
+                world_clock=world_clock,
+                goals=goals,
+                plot_threads=plot_threads,
+                active_action=active_action,
+                turn=turn,
+                branch_id=branch_id,
+                entry_id=eid,
             )
             if matched is True:
                 visited_ids.add(eid)
@@ -841,6 +914,13 @@ def compile_acc_stage(
                     active_speaker_id=active_speaker,
                     activated_ids=frontier_ids,
                     activated_folded=frontier_folded,
+                    world_clock=world_clock,
+                    goals=goals,
+                    plot_threads=plot_threads,
+                    active_action=active_action,
+                    turn=turn,
+                    branch_id=branch_id,
+                    entry_id=eid,
                 )
                 if matched is True:
                     newly_added.append((entry, f"recursive_d{depth}"))

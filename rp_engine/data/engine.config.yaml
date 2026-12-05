@@ -1,0 +1,37 @@
+schema_version: 1
+api_budget:
+  max_llm_calls_per_generation: 2
+  allow_third_llm_call_on_error: false
+embedding:
+  mode: local
+  onnx_model: intfloat/multilingual-e5-small
+  google_model: gemini-embedding-001
+simulation:
+  emotion_half_life_seconds: 1800
+  emotion_baseline: 0.10
+  mood_drift_alpha: 0.10
+  mood_half_life_seconds: 21600
+  needs_rates_per_hour:
+    hunger: 0.08
+    thirst: 0.12
+    fatigue: 0.06
+    sleep_need: 0.05
+    social_need: 0.04
+    entertainment_need: 0.03
+decision:
+  temperature: 0.05
+  max_utility_gap: 0.15
+  utility_threshold: 0.40
+  speaker_cooldown_seconds: 30
+context_budget:
+  cognition_max_tokens: 8000
+  expression_max_tokens: 4000
+  reference_max_tokens: 1200
+cognitive_knowledge:
+  enabled: true
+  schema_version: 1
+  knowledge_version: "0.1"
+  scope: simulator_reference
+  retrieval_strategy: hybrid
+  max_records: 3
+  max_contrastive_pairs: 2

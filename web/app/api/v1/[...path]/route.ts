@@ -31,6 +31,9 @@ const errors = new Set([
   "builtin_world_protected",
   "invalid_world_pack",
   "scope_forbidden",
+  "unpermitted_fact_leak",
+  "private_thought_leak",
+  "pronoun_mismatch",
 ]);
 
 function match(parts: string[], method: string) {
@@ -49,6 +52,9 @@ function match(parts: string[], method: string) {
   if (parts.length === 2 && method === "GET" && resource === "models" && session === "profiles") {
     return true;
   }
+  if (parts.length === 2 && method === "GET" && resource === "config" && session === "policies") {
+    return true;
+  }
   if (resource === "worlds") {
     if (parts.length === 2 && method === "POST" && session === "import") return true;
     if (parts.length === 2 && method === "DELETE" && id.test(session)) return true;
@@ -65,7 +71,11 @@ function match(parts: string[], method: string) {
   if (method === "GET") {
     return (
       (parts.length === 3 &&
-        (area === "inspector" || area === "export" || area === "acc" || area === "presentation")) ||
+        (area === "inspector" ||
+          area === "export" ||
+          area === "acc" ||
+          area === "presentation" ||
+          area === "events")) ||
       (area === "generations" &&
         id.test(name) &&
         (parts.length === 4 || (parts.length === 5 && action === "stream")))
@@ -167,6 +177,14 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
     const scope = request.nextUrl.searchParams.get("scope");
     if (scope && /^(player|author|debug)$/.test(scope)) {
       url.searchParams.set("scope", scope);
+    }
+    const branchIdParam = request.nextUrl.searchParams.get("branch_id");
+    if (branchIdParam && id.test(branchIdParam)) {
+      url.searchParams.set("branch_id", branchIdParam);
+    }
+    const limitParam = request.nextUrl.searchParams.get("limit");
+    if (limitParam && /^\d{1,3}$/.test(limitParam)) {
+      url.searchParams.set("limit", limitParam);
     }
     const upstream = await fetch(url, {
       method: request.method,

@@ -1,8 +1,9 @@
-"""Discrete-Event Simulation (DES) Living World Scheduler & Goal Management (0 LLM calls)."""
+"""Discrete-Event Simulation (DES) Activity State Machine, Goal Management & Cooldowns (0 LLM calls)."""
 
 from __future__ import annotations
 
 from itertools import pairwise
+from typing import Any
 
 
 def _passage_open(world: dict, state: dict, source: str, destination: str) -> bool:
@@ -14,14 +15,115 @@ def _passage_open(world: dict, state: dict, source: str, destination: str) -> bo
     return False
 
 
+def ensure_living_state(world: dict[str, Any], state: dict[str, Any]) -> None:
+    """Hydrate structured DES `activity_tasks` & `speaker_cooldowns` if absent."""
+    activities = state.setdefault("activities", {})
+    tasks = state.setdefault("activity_tasks", {})
+    state.setdefault("speaker_cooldowns", {})
+    now = int(state.get("clock_seconds", 0))
+    for npc_id, actor_cfg in (world.get("actors") or {}).items():
+        label = str(activities.get(npc_id) or actor_cfg.get("initial_activity") or "idle")
+        activities.setdefault(npc_id, label)
+        if npc_id not in tasks or not isinstance(tasks[npc_id], dict):
+            tasks[npc_id] = {
+                "id": f"act_{npc_id}_init",
+                "label": label,
+                "status": "running" if label not in ("idle", "sleeping") else "queued",
+                "started_at": now,
+                "duration_s": 900,
+                "accumulated_s": 0,
+                "progress": 0.0,
+                "priority": 0.5,
+                "interruptible": True,
+                "queue": [],
+            }
+
+
+def interrupt_actor_activity(
+    state: dict[str, Any], npc_id: str, *, reason: str = "addressed"
+) -> bool:
+    """Pause an interruptible running DES activity when the NPC is engaged directly."""
+    task = (state.get("activity_tasks") or {}).get(npc_id)
+    if not isinstance(task, dict):
+        return False
+    if task.get("status") == "running" and bool(task.get("interruptible", True)):
+        task["status"] = "paused"
+        task["paused_reason"] = reason
+        return True
+    return False
+
+
+def resume_paused_activities(state: dict[str, Any], *, exclude_ids: set[str] | None = None) -> None:
+    """Resume paused interruptible tasks for actors not actively blocked this turn."""
+    excluded = exclude_ids or set()
+    for npc_id, task in (state.get("activity_tasks") or {}).items():
+        if npc_id in excluded or not isinstance(task, dict):
+            continue
+        if task.get("status") == "paused":
+            task["status"] = "running"
+            task.pop("paused_reason", None)
+
+
+def is_speaker_on_cooldown(state: dict[str, Any], npc_id: str) -> bool:
+    """Return True if an unaddressed NPC is within its recent floor cooldown window."""
+    until = int((state.get("speaker_cooldowns") or {}).get(npc_id, 0))
+    now = int(state.get("clock_seconds", 0))
+    return until > now
+
+
+def set_speaker_cooldown(state: dict[str, Any], npc_id: str, cooldown_seconds: int) -> None:
+    if cooldown_seconds <= 0:
+        return
+    now = int(state.get("clock_seconds", 0))
+    state.setdefault("speaker_cooldowns", {})[npc_id] = now + int(cooldown_seconds)
+
+
 def advance_living_world(world: dict, state: dict, previous_seconds: int) -> None:
-    """Apply background discrete-event schedule & activity transitions at turn boundaries."""
+    """Advance scheduled world events and DES Activity state machines at turn boundaries (§21)."""
+    ensure_living_state(world, state)
     activities_cfg = world.get("activities") or []
     actor_status = state.setdefault("actor_status", {})
     activities = state.setdefault("activities", {})
+    tasks = state.setdefault("activity_tasks", {})
     positions = state["positions"]
     now = int(state.get("clock_seconds", 0))
+    delta_s = max(0, now - int(previous_seconds))
 
+    # 1. Tick accumulated time & progress on active DES tasks without div-by-zero when duration_s == 0.
+    for npc_id, task in tasks.items():
+        if not isinstance(task, dict):
+            continue
+        if task.get("status") == "running" and delta_s > 0:
+            task["accumulated_s"] = int(task.get("accumulated_s", 0)) + delta_s
+        dur = int(task.get("duration_s", 0))
+        if task.get("status") in {"running", "paused"}:
+            if dur <= 0:
+                task["progress"] = 1.0
+                if task.get("status") == "running":
+                    task["status"] = "completed"
+            else:
+                task["progress"] = round(min(1.0, max(0.0, task["accumulated_s"] / dur)), 4)
+                if task["accumulated_s"] >= dur and task.get("status") == "running":
+                    task["status"] = "completed"
+        if task.get("status") == "completed":
+            queue = task.get("queue") or []
+            if queue:
+                nxt = queue.pop(0)
+                tasks[npc_id] = {
+                    "id": str(nxt.get("id") or f"act_{npc_id}_{now}"),
+                    "label": str(nxt.get("label") or "idle"),
+                    "status": "running",
+                    "started_at": now,
+                    "duration_s": max(0, int(nxt.get("duration_s", 600))),
+                    "accumulated_s": 0,
+                    "progress": 1.0 if int(nxt.get("duration_s", 600)) == 0 else 0.0,
+                    "priority": float(nxt.get("priority", 0.5)),
+                    "interruptible": bool(nxt.get("interruptible", True)),
+                    "queue": queue,
+                }
+                activities[npc_id] = tasks[npc_id]["label"]
+
+    # 2. Apply due scheduled world activities/routes.
     for entry in activities_cfg:
         npc_id = entry.get("npc_id")
         if not npc_id or npc_id not in world.get("actors", {}):
@@ -38,7 +140,22 @@ def advance_living_world(world: dict, state: dict, previous_seconds: int) -> Non
         if "status" in entry:
             actor_status[npc_id] = entry["status"]
         if "activity" in entry:
-            activities[npc_id] = entry["activity"]
+            label = str(entry["activity"])
+            activities[npc_id] = label
+            dur = max(0, int(entry.get("duration_s", 600)))
+            existing_queue = list((tasks.get(npc_id) or {}).get("queue") or [])
+            tasks[npc_id] = {
+                "id": str(entry.get("id") or f"sched_{npc_id}_{at}"),
+                "label": label,
+                "status": "completed" if dur == 0 else "running",
+                "started_at": at,
+                "duration_s": dur,
+                "accumulated_s": max(0, now - at),
+                "progress": 1.0 if dur == 0 else round(min(1.0, max(0.0, (now - at) / dur)), 4),
+                "priority": float(entry.get("priority", 0.6)),
+                "interruptible": bool(entry.get("interruptible", True)),
+                "queue": existing_queue,
+            }
 
 
 def update_goals(world: dict, state: dict) -> None:

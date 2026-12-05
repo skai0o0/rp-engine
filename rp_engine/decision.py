@@ -2,10 +2,62 @@
 
 from __future__ import annotations
 
+import math
+import random
 from unicodedata import normalize
 
+from .config import load_policy
 from .knowledge import resolve_permission
+from .living import is_speaker_on_cooldown
 from .memory import fold_vi
+from .simulation import (
+    SOURCE_RELIABILITY,
+    apply_relationship_delta,
+    compute_pad,
+    ensure_simulation_state,
+    update_belief_confidence,
+)
+
+_EMOTION_METRICS = frozenset(
+    {
+        "anger",
+        "concern",
+        "curiosity",
+        "joy",
+        "sadness",
+        "fear",
+        "anxiety",
+        "disgust",
+        "surprise",
+        "shame",
+        "guilt",
+        "jealousy",
+        "embarrassment",
+        "disappointment",
+        "frustration",
+        "relief",
+        "hope",
+        "excitement",
+        "loneliness",
+        "boredom",
+        "confusion",
+        "affection",
+        "satisfaction",
+        "stress",
+    }
+)
+_RELATIONSHIP_METRICS = frozenset(
+    {
+        "trust",
+        "affinity",
+        "respect",
+        "familiarity",
+        "attachment",
+        "romantic_interest",
+        "resentment",
+        "tension",
+    }
+)
 
 
 def compute_utility(
@@ -14,8 +66,11 @@ def compute_utility(
     *,
     directly_addressed: bool,
     open_questions_count: int,
+    fatigue: float = 0.0,
+    anger: float = 0.0,
+    cooperative: bool = False,
 ) -> float:
-    """Compute Utility AI score from weighted alignment criteria (07-QUANTITATIVE-BANK §35)."""
+    """Compute Utility AI score from weighted alignment criteria & policy soft penalties (07-QUANTITATIVE-BANK §35)."""
     weights = actor_cfg.get("decision_weights") or {}
     w_goal = float(weights.get("goal_alignment", 0.25))
     w_emo = float(weights.get("emotional_alignment", 0.25))
@@ -31,7 +86,16 @@ def compute_utility(
 
     base = (w_goal * goal + w_emo * emo + w_soc * soc + w_cost * cost_avoidance) / total_w
     bonus = (0.06 if directly_addressed else 0.0) + (0.04 if open_questions_count > 0 else 0.0)
-    return round(min(1.0, max(0.0, base + bonus)), 4)
+    penalty = 0.0
+    if not directly_addressed:
+        penalties = (load_policy("decision_rules").get("utility_ai") or {}).get(
+            "soft_constraint_penalties"
+        ) or {}
+        if fatigue >= float(penalties.get("low_energy_threshold", 0.75)):
+            penalty += float(penalties.get("low_energy_action_penalty", -0.18)) * 0.5
+        if cooperative and anger >= float(penalties.get("high_annoyance_threshold", 0.70)):
+            penalty += float(penalties.get("cooperative_action_penalty", -0.22)) * 0.5
+    return round(min(1.0, max(0.0, base + bonus + penalty)), 4)
 
 
 def compute_speaker_score(
@@ -41,8 +105,9 @@ def compute_speaker_score(
     directly_addressed: bool,
     recent_speak_count: int,
     open_questions_count: int,
+    on_cooldown: bool = False,
 ) -> float:
-    """Compute multi-character Social Arbiter score (07-QUANTITATIVE-BANK §38)."""
+    """Compute multi-character Social Arbiter score & cooldown fairness (07-QUANTITATIVE-BANK §38)."""
     personality = actor_cfg.get("personality") or {}
     talkativeness = float(personality.get("talkativeness", 0.5))
     curiosity = float(personality.get("curiosity", 0.5))
@@ -60,7 +125,76 @@ def compute_speaker_score(
         + 0.10 * curiosity
         + 0.05 * fairness
     )
+    if on_cooldown and not directly_addressed:
+        cd_pen = float(
+            (load_policy("decision_rules").get("social_arbiter") or {}).get(
+                "cooldown_penalty", 0.35
+            )
+        )
+        score -= cd_pen
     return round(min(1.0, max(0.0, score)), 4)
+
+
+def sample_candidate_softmax(
+    scored_options: list[dict],
+    *,
+    temperature: float = 0.05,
+    max_gap: float = 0.15,
+    seed: int | None = None,
+    exclude_action_ids: set[str] | None = None,
+) -> tuple[dict, dict]:
+    """Select an option via numerically stable softmax within `max_gap` (docs/07 §36-37)."""
+    if not scored_options:
+        raise ValueError("scored_options must not be empty")
+    excludes = set(exclude_action_ids or ())
+    non_excluded = [opt for opt in scored_options if str(opt.get("action_id")) not in excludes]
+    pool = non_excluded if non_excluded else list(scored_options)
+
+    sorted_pool = sorted(pool, key=lambda o: (-float(o["utility"]), str(o.get("action_id", ""))))
+    max_u = float(sorted_pool[0]["utility"])
+    window = [
+        opt for opt in sorted_pool if (max_u - float(opt["utility"])) <= max(0.0, float(max_gap))
+    ]
+    if not window:
+        window = [sorted_pool[0]]
+
+    temp = float(temperature)
+    if temp <= 0.0 or len(window) == 1:
+        chosen = window[0]
+        probs = {str(opt.get("action_id")): (1.0 if opt is chosen else 0.0) for opt in window}
+        return chosen, {
+            "mode": "argmax",
+            "temperature": temp,
+            "seed": seed,
+            "probabilities": probs,
+            "excluded": sorted(excludes),
+        }
+
+    exps = [
+        math.exp(max(-60.0, min(0.0, (float(opt["utility"]) - max_u) / temp))) for opt in window
+    ]
+    total = sum(exps) or 1.0
+    weights = [val / total for val in exps]
+    rng = random.Random(seed)
+    roll = rng.random()
+    acc = 0.0
+    chosen = window[-1]
+    for opt, weight in zip(window, weights, strict=True):
+        acc += weight
+        if roll <= acc:
+            chosen = opt
+            break
+    probs = {
+        str(opt.get("action_id")): round(weight, 6)
+        for opt, weight in zip(window, weights, strict=True)
+    }
+    return chosen, {
+        "mode": "softmax",
+        "temperature": temp,
+        "seed": seed,
+        "probabilities": probs,
+        "excluded": sorted(excludes),
+    }
 
 
 def relationship_mood(rel: dict) -> str:
@@ -187,9 +321,24 @@ def record_belief_with_provenance(
         None,
     )
     if existing is not None:
-        existing["confidence"] = conf
+        existing_ev = set(existing.get("evidence_ids") or [])
+        new_ev = [eid for eid in evidence_ids if eid not in existing_ev]
+        if new_ev:
+            rel_r = (
+                SOURCE_RELIABILITY["heard_direct"]
+                if source.startswith("heard")
+                else SOURCE_RELIABILITY["observed"]
+            )
+            existing["confidence"] = round(
+                update_belief_confidence(existing.get("confidence"), conf, rel_r, alpha=0.50),
+                2,
+            )
+        else:
+            existing["confidence"] = conf
         existing["truth_status"] = truth_status
-        existing["evidence_ids"] = list(evidence_ids)
+        existing["evidence_ids"] = list(
+            dict.fromkeys([*(existing.get("evidence_ids") or []), *evidence_ids])
+        )
         existing["source"] = source
         existing_chain = list(existing.get("source_chain") or [])
         for entry in source_chain:
@@ -226,31 +375,51 @@ def apply_dynamic_updates(
     *,
     is_preset: bool,
 ) -> dict[str, float]:
-    """Apply clamped emotion updates and unverified belief proposals for free-play turns."""
+    """Apply clamped emotion/relationship updates (§12 caps) and unverified beliefs for free-play turns."""
     if is_preset:
         return {}
 
+    ensure_simulation_state(world, state)
     actor_cfg = world["actors"][npc_id]
     regulation = float((actor_cfg.get("personality") or {}).get("emotional_regulation", 0.5))
     attenuation = 1.0 - 0.5 * regulation
     rel = state["relationships"][npc_id]
+    emo = state.setdefault("emotions", {}).setdefault(npc_id, {})
+    user_id = str((world.get("player") or {}).get("id") or "user")
+    edge = state.setdefault("relationship_graph", {}).setdefault(f"{npc_id}->{user_id}", {})
     applied: dict[str, float] = {}
+    emo_changed = False
 
     for item in candidate.get("emotion_deltas") or []:
         metric = item.get("metric")
         raw_delta = item.get("delta")
         if not isinstance(metric, str) or not isinstance(raw_delta, (int, float)):
             continue
-        if metric not in rel:
+        if metric in _RELATIONSHIP_METRICS:
+            actual_rel = apply_relationship_delta(edge, metric, float(raw_delta))
+            if metric in rel:
+                rel[metric] = round(float(edge[metric]), 2)
+            if actual_rel != 0.0:
+                applied[metric] = round(applied.get(metric, 0.0) + actual_rel, 3)
+            continue
+        if metric not in _EMOTION_METRICS:
+            continue
+        if metric not in rel and metric not in emo:
             continue
         clamped = min(0.20, max(-0.20, float(raw_delta)))
         adjusted = round(clamped * attenuation, 3)
-        old_val = float(rel[metric])
+        old_val = float(rel[metric] if metric in rel else emo[metric])
         new_val = round(min(1.0, max(0.0, old_val + adjusted)), 2)
         actual_delta = round(new_val - old_val, 2)
-        rel[metric] = new_val
+        if metric in rel:
+            rel[metric] = new_val
+        emo[metric] = new_val
+        emo_changed = True
         if actual_delta != 0.0:
             applied[metric] = round(applied.get(metric, 0.0) + actual_delta, 2)
+
+    if emo_changed:
+        state.setdefault("mood", {})[npc_id] = compute_pad(emo)
 
     evidence_ids = list(candidate.get("evidence_ids") or [])
     for item in candidate.get("belief_proposals") or []:
@@ -310,11 +479,17 @@ def arbitrate_speakers(
             for q in (state.get("open_questions", {}).get(npc_id) or {}).values()
             if q.get("status") == "open"
         )
+        npc_needs = (state.get("needs") or {}).get(npc_id) or {}
+        npc_emo = (state.get("emotions") or {}).get(npc_id) or {}
+        rel_anger = float((state.get("relationships") or {}).get(npc_id, {}).get("anger", 0.0))
         utility = compute_utility(
             actor_cfg,
             candidate.get("scores"),
             directly_addressed=directly_addressed,
             open_questions_count=open_count,
+            fatigue=float(npc_needs.get("fatigue", 0.0)),
+            anger=max(rel_anger, float(npc_emo.get("anger", 0.0))),
+            cooperative=option.get("intent") in {"reassure", "acknowledge"},
         )
         speaker_score = compute_speaker_score(
             actor_cfg,
@@ -322,6 +497,7 @@ def arbitrate_speakers(
             directly_addressed=directly_addressed,
             recent_speak_count=_recent_speak_count(state, npc_id),
             open_questions_count=open_count,
+            on_cooldown=is_speaker_on_cooldown(state, npc_id),
         )
         admitted = (
             is_preset

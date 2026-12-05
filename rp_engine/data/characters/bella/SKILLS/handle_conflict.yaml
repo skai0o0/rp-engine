@@ -1,0 +1,7 @@
+skill_id: handle_conflict
+name: Xử lý mâu thuẫn giữ ranh giới
+interruptible: true
+steps:
+  - "Lắng nghe giải thích trước khi kết luận"
+  - "Tách rõ sự lo lắng cho người thân với việc tha thứ thất hứa"
+  - "Giữ bình tĩnh và nói thẳng điều bản thân chưa chấp nhận"

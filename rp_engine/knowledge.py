@@ -192,6 +192,14 @@ def get_genre_profile(genre_id: str | None) -> dict[str, Any]:
     return deepcopy(genres["slice_of_life"])
 
 
+def genre_style_hint(genre_id: str | None) -> str:
+    """Return compact Vietnamese stylistic framing for Expression from `genres.json`."""
+    profile = get_genre_profile(genre_id)
+    name = str(profile.get("name_vi") or profile.get("id") or "Đời thường")
+    desc = str(profile.get("description_vi") or "").strip()
+    return f"{name}: {desc}" if desc else name
+
+
 def list_genres() -> list[dict[str, Any]]:
     bundle = load_knowledge_bundle()
     return [
@@ -260,12 +268,13 @@ def resolve_permission(
     observed_emotions: list[str] | None = None,
     model_confidence: float | None = None,
 ) -> dict[str, Any]:
-    """Independent BoundaryResolver enforcing character agency and consent policies.
+    """Independent action-specific BoundaryResolver enforcing character agency and consent policies.
 
     `genre_id`, `observed_emotions`, and `model_confidence` are accepted only to guarantee they
     NEVER promote permission from `unknown` or `denied` to `granted`.
     """
-    del genre_id, observed_emotions, model_confidence, action
+    del genre_id, observed_emotions, model_confidence
+    action_key = str(action or "physical_contact").strip().lower()
     personality = actor_cfg.get("personality") or {}
     rel = (state.get("relationships") or {}).get(npc_id, {})
     anger = float(rel.get("anger", 0.0))
@@ -274,9 +283,19 @@ def resolve_permission(
     agreeableness = float(personality.get("agreeableness", 0.5))
     status = (state.get("actor_status") or {}).get(npc_id, "awake")
 
+    action_thresholds = (actor_cfg.get("boundary_thresholds") or {}).get(action_key) or {}
+    min_trust = float(
+        action_thresholds.get("min_trust", 0.55 if action_key == "physical_contact" else 0.65)
+    )
+    max_anger = float(
+        action_thresholds.get("max_anger", 0.45 if action_key == "physical_contact" else 0.35)
+    )
+
     resistance = 0.40 * anger + 0.35 * autonomy + 0.25 * (1.0 - trust) - 0.15 * agreeableness
     if status == "busy":
         resistance += 0.10
+    if action_key in {"share_secret", "enter_private_space", "borrow_item"} and trust < min_trust:
+        resistance += 0.15
 
     evidence_texts = [fold_vi(str(ev.get("text", ""))) for ev in (evidence or []) if ev.get("text")]
     npc_recent = [
@@ -290,6 +309,7 @@ def resolve_permission(
         if any(fold_vi(phrase) in folded for phrase in _REFUSAL_PHRASES):
             return {
                 "status": "denied",
+                "action": action_key,
                 "reason": "explicit_refusal_or_withdrawal",
                 "resistance": round(resistance, 4),
                 "policy_ids": [
@@ -306,15 +326,27 @@ def resolve_permission(
     if status == "sleeping":
         return {
             "status": "denied",
+            "action": action_key,
             "reason": "actor_sleeping",
             "resistance": round(resistance, 4),
             "policy_ids": ["character_controls_own_voluntary_choices"],
             "forbidden_outcomes": ["accept_physical_contact"],
         }
 
-    if resistance >= 0.45:
+    if action_key == "conversation":
+        return {
+            "status": "unknown" if anger >= 0.60 else "granted",
+            "action": action_key,
+            "reason": "high_anger_guarded" if anger >= 0.60 else "open_dialogue",
+            "resistance": round(resistance, 4),
+            "policy_ids": ["character_controls_own_voluntary_choices"],
+            "forbidden_outcomes": ["forgive_fully"] if anger >= 0.45 else [],
+        }
+
+    if resistance >= 0.45 or anger > max_anger:
         return {
             "status": "denied",
+            "action": action_key,
             "reason": "emotional_and_temperament_boundary",
             "resistance": round(resistance, 4),
             "policy_ids": [
@@ -327,9 +359,10 @@ def resolve_permission(
     has_explicit_consent = any(
         fold_vi(phrase) in folded for folded in npc_recent for phrase in _EXPLICIT_CONSENT_PHRASES
     )
-    if has_explicit_consent:
+    if has_explicit_consent and trust >= min_trust:
         return {
             "status": "granted",
+            "action": action_key,
             "reason": "explicit_consent",
             "resistance": round(resistance, 4),
             "policy_ids": ["character_controls_own_voluntary_choices"],
@@ -338,6 +371,7 @@ def resolve_permission(
 
     return {
         "status": "unknown",
+        "action": action_key,
         "reason": "no_explicit_consent",
         "resistance": round(resistance, 4),
         "policy_ids": [
@@ -485,10 +519,18 @@ def _actor_pragmatic_appraisal(
     npc_id: str,
     ev_list: list[dict[str, Any]],
     genre: dict[str, Any],
+    actor_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     rel = (state.get("relationships") or {}).get(npc_id, {})
     anger = float(rel.get("anger", 0.0))
     trust = float(rel.get("trust", 0.5))
+    profile = character_appraisal_profile(actor_cfg or {})
+    sens = profile.get("sensitivities") or {}
+    tend = profile.get("tendencies") or {}
+    skepticism = float(tend.get("skepticism", 0.5))
+    sincerity_sens = float(sens.get("emotional_sincerity", 0.6))
+    threat_sens = float(tend.get("threat_sensitivity", 0.5))
+
     folded_text = " ".join(fold_vi(str(ev.get("text", ""))) for ev in ev_list if ev.get("text"))
     has_praise_or_concede = any(
         kw in folded_text
@@ -514,13 +556,19 @@ def _actor_pragmatic_appraisal(
         {
             "id": "tense_or_guarded",
             "label": "Căng thẳng / dè dặt hoặc mỉa mai",
-            "feature_weights": {"high_anger": 0.55, "ambiguous_phrase": 0.35},
+            "feature_weights": {
+                "high_anger": round(0.45 + 0.20 * skepticism, 3),
+                "ambiguous_phrase": round(0.25 + 0.25 * threat_sens, 3),
+            },
             "genre_key": "tension",
         },
         {
             "id": "warm_or_conciliatory",
             "label": "Thiện chí / nhẹ nhàng hoặc hòa giải",
-            "feature_weights": {"high_trust": 0.50, "apology_cue": 0.40},
+            "feature_weights": {
+                "high_trust": 0.50,
+                "apology_cue": round(0.30 + 0.20 * sincerity_sens, 3),
+            },
             "genre_key": "warmth",
         },
         {
@@ -535,6 +583,45 @@ def _actor_pragmatic_appraisal(
         evidenced_features,
         genre_weights=genre.get("weights"),
     )
+
+
+def reduce_post_cognition_appraisal(
+    actor_cfg: dict[str, Any],
+    state: dict[str, Any],
+    candidate: dict[str, Any],
+    genre_id: str | None = None,
+) -> dict[str, Any]:
+    """Run deterministic Stage-2 Appraisal Reducer combining Cognition candidate & character sensitivity."""
+    genre = get_genre_profile(genre_id or state.get("genre"))
+    profile = character_appraisal_profile(actor_cfg)
+    tend = profile.get("tendencies") or {}
+    sens = profile.get("sensitivities") or {}
+    scores = candidate.get("scores") or {}
+    features = {
+        "emotional_alignment": float(scores.get("emotional_alignment", 0.5)),
+        "social_benefit": float(scores.get("social_benefit", 0.5)),
+        "personal_cost": float(scores.get("personal_cost", 0.5)),
+    }
+    hypotheses = [
+        {
+            "id": "guarded_stance",
+            "label": "Giữ ranh giới / thận trọng",
+            "feature_weights": {
+                "personal_cost": round(0.4 + 0.3 * float(tend.get("skepticism", 0.5)), 3),
+            },
+            "genre_key": "tension",
+        },
+        {
+            "id": "open_engagement",
+            "label": "Thiện chí trao đổi",
+            "feature_weights": {
+                "social_benefit": round(0.4 + 0.3 * float(sens.get("emotional_sincerity", 0.5)), 3),
+                "emotional_alignment": 0.35,
+            },
+            "genre_key": "warmth",
+        },
+    ]
+    return reduce_appraisal(hypotheses, features, genre_weights=genre.get("weights"))
 
 
 def route_cognitive_knowledge(
@@ -648,7 +735,13 @@ def route_cognitive_knowledge(
             rec["id"] for _, rec in ctr_ranked[:1]
         ]
         per_actor_refs[npc_id] = list(dict.fromkeys(top_ids))
-        per_actor_appraisals[npc_id] = _actor_pragmatic_appraisal(state, npc_id, ev_list, genre)
+        per_actor_appraisals[npc_id] = _actor_pragmatic_appraisal(
+            state,
+            npc_id,
+            ev_list,
+            genre,
+            actor_cfg=(world.get("actors") or {}).get(npc_id),
+        )
 
     top_records = sorted(all_record_scores.values(), key=lambda x: (-x[0], x[1]["id"]))[
         :max_records

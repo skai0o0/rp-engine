@@ -44,6 +44,7 @@ class ModelProfile:
     output_mode: OutputMode
     route: str | None = None
     reasoning: str = "auto"
+    temperature: float | None = None
 
 
 # Alternatives are selectable profiles, not an ordered runtime fallback chain.
@@ -162,6 +163,7 @@ _FENCED_JSON = re.compile(
     r"\s*(?:```(?:json)?\s*(?:\r?\n|\s)(?P<fenced>.*?)\s*```|(?P<trailing>\{.*\})\s*```)\s*",
     re.DOTALL | re.IGNORECASE,
 )
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 
 
 def _parse_output(value: object, contract: type[BaseModel]) -> dict:
@@ -178,6 +180,13 @@ def _parse_output(value: object, contract: type[BaseModel]) -> dict:
                     return contract.model_validate_json(inner, strict=True).model_dump(
                         mode="json", exclude_unset=True
                     )
+                stripped = value.strip()
+                if stripped.startswith("{") and stripped.endswith("}"):
+                    repaired = _TRAILING_COMMA_RE.sub(r"\1", stripped)
+                    if repaired != stripped:
+                        return contract.model_validate_json(repaired, strict=True).model_dump(
+                            mode="json", exclude_unset=True
+                        )
             raise
     if isinstance(value, dict):
         return contract.model_validate(value, strict=True).model_dump(
@@ -281,11 +290,16 @@ class _HostedProvider:
         if profile.route:
             routing["only"] = [profile.route]
         extra_body: dict = {"provider": routing}
+        thinking_active = profile.reasoning not in ("auto", "off") or (
+            profile.model.startswith("deepseek/") and profile.reasoning != "off"
+        )
         if profile.reasoning == "off":
             extra_body["reasoning"] = {"enabled": False}
         elif profile.reasoning != "auto":
             extra_body["reasoning"] = {"effort": profile.reasoning, "exclude": True}
         options: dict = {}
+        if profile.temperature is not None and not thinking_active:
+            options["temperature"] = profile.temperature
         if profile.output_mode == "tool":
             options["tools"] = [
                 {"type": "function", "function": {"name": stage.tool_name, "parameters": schema}}
@@ -372,6 +386,8 @@ class _HostedProvider:
 
         schema = _wire_schema(stage.contract)
         generation: dict = {"max_output_tokens": stage.max_output_tokens}
+        if profile.temperature is not None:
+            generation["temperature"] = profile.temperature
         options: dict = {}
         if profile.output_mode == "tool":
             options["tools"] = [
@@ -460,6 +476,19 @@ def _output_mode(name: str) -> OutputMode:
     raise ProviderError("provider_config")
 
 
+def _optional_temperature(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        raise ProviderError("provider_config") from None
+    if not math.isfinite(val) or not 0.0 <= val <= 2.0:
+        raise ProviderError("provider_config")
+    return val
+
+
 def build_provider(
     mode: str | None = None,
     *,
@@ -487,11 +516,16 @@ def build_provider(
     reasoning = os.environ.get("RP_COGNITION_REASONING", "auto").strip().lower()
     if reasoning != "auto" and reasoning not in _COGNITION_REASONING.get(cognition, ()):
         raise ProviderError("provider_config")
+    cog_temp = _optional_temperature("RP_COGNITION_TEMPERATURE")
+    exp_temp = _optional_temperature("RP_EXPRESSION_TEMPERATURE")
     cognition_profile = ModelProfile(
-        "openrouter", cognition, _output_mode("RP_COGNITION_OUTPUT"), route, reasoning
+        "openrouter", cognition, _output_mode("RP_COGNITION_OUTPUT"), route, reasoning, cog_temp
     )
     expression_profile = ModelProfile(
-        "google_ai_studio", expression, _output_mode("RP_EXPRESSION_OUTPUT")
+        "google_ai_studio",
+        expression,
+        _output_mode("RP_EXPRESSION_OUTPUT"),
+        temperature=exp_temp,
     )
     openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     google_key = os.environ.get("GOOGLE_AI_STUDIO_API_KEY", "").strip()

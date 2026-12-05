@@ -10,17 +10,35 @@ from copy import deepcopy
 from itertools import pairwise
 from unicodedata import normalize
 
-from .acc import compile_acc_stage, default_acc_config
+from .acc import DEFAULT_ACC_LIMITS, compile_acc_stage, default_acc_config
+from .config import load_engine_config, load_policy
 from .decision import (
     arbitrate_speakers,
     check_world_truth_contradiction,
+    compute_utility,
     record_belief_with_provenance,
     relationship_mood,
     resolve_physical_agency,
+    sample_candidate_softmax,
 )
-from .knowledge import character_appraisal_profile, is_valid_genre, route_cognitive_knowledge
-from .living import advance_living_world, update_goals
+from .knowledge import (
+    character_appraisal_profile,
+    genre_style_hint,
+    is_valid_genre,
+    reduce_post_cognition_appraisal,
+    route_cognitive_knowledge,
+)
+from .living import (
+    advance_living_world,
+    ensure_living_state,
+    interrupt_actor_activity,
+    resume_paused_activities,
+    set_speaker_cooldown,
+    update_goals,
+)
 from .memory import recent_witnessed_dialogue, retrieve_memories
+from .questions import build_pre_retrieval_queries
+from .simulation import ensure_simulation_state
 from .worlds import load_world, resolve_world_for_scenario, scenario_doors, world_for_state
 
 _INTENTS = ("acknowledge", "explain", "ask", "respond", "decline", "reassure", "listen")
@@ -94,6 +112,8 @@ def initial_state(
     }
     for fact_id, witnesses in (world.get("initial_facts") or {}).items():
         _record_fact(world, state, fact_id, "initial", witnesses)
+    ensure_simulation_state(world, state)
+    ensure_living_state(world, state)
     return state
 
 
@@ -276,6 +296,8 @@ def project_turn(
     world = world_for_state(state)
     next_state = deepcopy(state)
     next_state["turn"] += 1
+    ensure_simulation_state(world, next_state)
+    ensure_living_state(world, next_state)
     user = world["player"]["id"]
     positions = next_state["positions"]
     user_inv = next_state.setdefault("inventory", {}).setdefault(user, [])
@@ -287,7 +309,7 @@ def project_turn(
             if "location" in info
         },
     )
-    events, transcript, user_entries = [], [], []
+    events, commit_events, transcript, user_entries = [], [], [], []
     evidence = {actor: [] for actor in world["actors"]}
     blocked_by = None
 
@@ -579,10 +601,18 @@ def project_turn(
             for actor, changes in topic_rule.get("adjust", {}).items():
                 if actor in witnesses:
                     relationship = next_state["relationships"][actor]
+                    actor_emo = next_state.setdefault("emotions", {}).setdefault(actor, {})
+                    user_edge = next_state.setdefault("relationship_graph", {}).setdefault(
+                        f"{actor}->{user}", {}
+                    )
                     for field, adjustment in changes.items():
                         relationship[field] = round(
                             min(1.0, max(0.0, relationship[field] + adjustment)), 2
                         )
+                        if field in actor_emo:
+                            actor_emo[field] = relationship[field]
+                        if field == "trust":
+                            user_edge["trust"] = relationship[field]
             if (
                 modality != "uncertain"
                 and not topic_rule
@@ -662,9 +692,42 @@ def project_turn(
             system("Bạn quan sát xung quanh." if kind == "look" else "Bạn đợi một lúc.")
 
         next_state["clock_seconds"] += duration
+        ev_witnesses = [user, *_present(world, next_state)]
+        if (kind == "say" and event.get("outcome") == "ok") or (
+            kind == "interact" and event.get("outcome") in {"accepted", "resisted", "unconfirmed"}
+        ):
+            ev_witnesses = list(dict.fromkeys([user, *witnesses]))
+        elif kind == "invite" and isinstance(target, str) and target in world["actors"]:
+            ev_witnesses = list(dict.fromkeys([user, target, *_present(world, next_state)]))
+        commit_events.append(
+            {
+                "id": event_id,
+                "turn": next_state["turn"],
+                "world_clock": next_state["clock_seconds"],
+                "actor_id": user,
+                "kind": kind,
+                "location": positions[user],
+                "payload": {
+                    k: v
+                    for k, v in {
+                        "target": target,
+                        "outcome": event.get("outcome"),
+                        "modality": event.get("modality"),
+                    }.items()
+                    if v is not None
+                },
+                "witnesses": ev_witnesses,
+            }
+        )
 
     _apply_schedule(world, next_state, state["clock_seconds"])
     advance_living_world(world, next_state, state["clock_seconds"])
+    addressed_npcs = {
+        npc_id for npc_id, evs in evidence.items() if any(ev.get("direct") for ev in evs)
+    }
+    for npc_id in addressed_npcs:
+        interrupt_actor_activity(next_state, npc_id, reason="addressed")
+    resume_paused_activities(next_state, exclude_ids=addressed_npcs)
     update_goals(world, next_state)
     actors, options = _scope(world, next_state, evidence)
     memory_ids = {actor["npc_id"]: [m["id"] for m in actor["memories"]] for actor in actors}
@@ -697,16 +760,18 @@ def project_turn(
         }
         if (next_state.get("acc") or {}).get("enabled"):
             auth_by_actor: dict[str, dict] = {}
+            acc_limits = (next_state.get("acc") or {}).get("limits") or {}
+            max_scan = int(acc_limits.get("max_scan_events", DEFAULT_ACC_LIMITS["max_scan_events"]))
             for actor in actors:
                 npc_id = actor["npc_id"]
-                text_bits = [
-                    str(ev.get("text", "")) for ev in actor.get("evidence", []) if ev.get("text")
-                ]
+                ev_slice = list(actor.get("evidence", []))[-max_scan:]
+                text_bits = [str(ev.get("text", "")) for ev in ev_slice if ev.get("text")]
                 text_bits.extend(
                     str(m.get("content", "")) for m in actor.get("memories", []) if m.get("content")
                 )
                 entities = (
                     {npc_id}
+                    | set((next_state.get("knowledge") or {}).get(npc_id, {}).keys())
                     | {str(f.get("id", "")) for f in actor.get("facts", [])}
                     | {str(b.get("id", "")) for b in actor.get("beliefs", [])}
                 )
@@ -745,6 +810,7 @@ def project_turn(
         "transcript": transcript,
         "user_entries": user_entries,
         "memory_ids": memory_ids,
+        "commit_events": commit_events,
         "knowledge": knowledge_meta,
         "acc_cognition": acc_cog_meta,
     }
@@ -862,7 +928,8 @@ def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
         fact_ids = sorted(
             {fact_id for option in per_actor for fact_id in option.get("fact_ids", [])}
         )
-        query_text = " ".join(ev.get("text", "") for ev in evidence[npc_id] if ev.get("text"))
+        query_parts = build_pre_retrieval_queries(world, state, npc_id, evidence[npc_id])
+        query_text = " | ".join(query_parts)
         memories = retrieve_memories(world, state, npc_id, query_text, limit=5, recent_limit=2)
         beliefs = [
             {
@@ -908,6 +975,20 @@ def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
                 for option in per_actor
             ],
         }
+        actor_emo = {
+            k: v
+            for k, v in ((state.get("emotions") or {}).get(npc_id) or {}).items()
+            if k in ("anger", "concern", "curiosity") or float(v) >= 0.25
+        }
+        actor_needs = {
+            k: v
+            for k, v in ((state.get("needs") or {}).get(npc_id) or {}).items()
+            if float(v) >= 0.45
+        }
+        if actor_emo:
+            actor_entry["emotions"] = actor_emo
+        if actor_needs:
+            actor_entry["needs"] = actor_needs
         if goals:
             actor_entry["goals"] = goals
         actors.append(actor_entry)
@@ -1012,7 +1093,15 @@ def _select(proposal: dict, options: dict) -> list[tuple[str, dict, dict]]:
     return result
 
 
-def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dict]:
+def plan_turn(
+    projected: dict,
+    context: dict,
+    proposal: dict,
+    *,
+    exclude_action_ids: list[str] | set[str] | None = None,
+    decision_seed: int | None = None,
+    decision_temperature: float | None = None,
+) -> tuple[dict, dict]:
     """Validate the proposal against S1 authority; determine prospective S2.
 
     The provider-facing context is not an authorization source. Its options can
@@ -1026,6 +1115,71 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
     state = deepcopy(projected)
     del state["_turn"]
     turn_knowledge = deepcopy(turn.get("knowledge") or {})
+
+    dec_cfg = load_engine_config().get("decision") or {}
+    eff_temp = float(
+        decision_temperature
+        if decision_temperature is not None
+        else dec_cfg.get("temperature", 0.05)
+    )
+    eff_gap = float(dec_cfg.get("max_utility_gap", 0.15))
+    excludes = set(exclude_action_ids or ())
+    decision_meta: dict = {}
+    if excludes or decision_seed is not None:
+        reranked: list[tuple[str, dict, dict]] = []
+        used_prereq_actors = {opt["after"]["npc_id"] for _, opt, _ in selected if opt.get("after")}
+        for npc_id, option, candidate in selected:
+            act_id = f"{npc_id}:{option['intent']}"
+            if (
+                act_id in excludes
+                and not option.get("is_preset", True)
+                and not option.get("after")
+                and npc_id not in used_prereq_actors
+            ):
+                pool_opts = [
+                    opt
+                    for opt in (turn["options"].get(npc_id) or [])
+                    if not opt.get("is_preset", True)
+                    and not opt.get("after")
+                    and opt["evidence_id"] in candidate.get("evidence_ids", [])
+                ]
+                alt_opts = [o for o in pool_opts if f"{npc_id}:{o['intent']}" not in excludes]
+                if alt_opts:
+                    open_cnt = sum(
+                        1
+                        for q in (state.get("open_questions", {}).get(npc_id) or {}).values()
+                        if q.get("status") == "open"
+                    )
+                    scored_opts = []
+                    for opt in alt_opts:
+                        base_u = compute_utility(
+                            world["actors"][npc_id],
+                            candidate.get("scores"),
+                            directly_addressed=bool(opt.get("directly_addressed", True)),
+                            open_questions_count=open_cnt,
+                        )
+                        scored_opts.append(
+                            {
+                                "action_id": f"{npc_id}:{opt['intent']}",
+                                "utility": base_u,
+                                "option": opt,
+                            }
+                        )
+                    chosen_row, sample_meta = sample_candidate_softmax(
+                        scored_opts,
+                        temperature=eff_temp,
+                        max_gap=eff_gap,
+                        seed=decision_seed,
+                        exclude_action_ids=excludes,
+                    )
+                    new_opt = chosen_row["option"]
+                    new_cand = {**candidate, "intent": new_opt["intent"]}
+                    reranked.append((npc_id, new_opt, new_cand))
+                    decision_meta[npc_id] = sample_meta
+                    continue
+            reranked.append((npc_id, option, candidate))
+        selected = reranked
+
     arbitrated, decision_trace = arbitrate_speakers(
         world,
         state,
@@ -1033,12 +1187,22 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
         actor_memory_ids=turn.get("memory_ids") or {},
         actor_reference_ids=turn_knowledge.get("per_actor_reference_ids"),
     )
+    post_appraisals = dict(turn_knowledge.get("post_appraisals") or {})
+    allow_multi_intent = bool(
+        (load_policy("decision_rules").get("social_arbiter") or {}).get(
+            "allow_multi_intent_blending", True
+        )
+    )
+    genre_style = genre_style_hint(state.get("genre"))
     user = world["player"]["id"]
     present = _present(world, state)
     steps = []
-    for npc_id, option, candidate, decision_meta in arbitrated:
+    for npc_id, option, candidate, d_meta in arbitrated:
         actor = world["actors"][npc_id]
         intent = option["intent"]
+        post_appraisals[npc_id] = reduce_post_cognition_appraisal(
+            actor, state, candidate, state.get("genre")
+        )
         audience = [user, *(actor_id for actor_id in present if actor_id != npc_id)]
         if npc_id not in present:  # an adjacent refusal or shout response targets user directly
             audience = [user]
@@ -1060,16 +1224,20 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
             "speaker": actor["name"],
             "intent": intent,
             "genre": state.get("genre", "slice_of_life"),
+            "genre_style": genre_style,
             "voice": actor["voice"],
             "audience_ids": audience,
             "pronouns": {"target_id": addressee, "self_term": self_term, "other_term": other_term},
             "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
         }
+        sec_intent = candidate.get("secondary_intent", "none")
+        if allow_multi_intent and sec_intent in _INTENTS and sec_intent != intent:
+            step["secondary_intent"] = sec_intent
         for key in ("cue", "heard_speech"):
             if key in option:
                 step[key] = deepcopy(option[key])
         forbidden = list(option.get("forbidden_outcomes") or [])
-        for outcome in decision_meta["extra_forbidden"]:
+        for outcome in d_meta["extra_forbidden"]:
             if outcome not in forbidden:
                 forbidden.append(outcome)
         if forbidden:
@@ -1119,13 +1287,23 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
                 questions[question_id]["status"] = "resolved"
                 followup = option["followup_question"]
                 questions[followup["id"]] = {"text": followup["text"], "status": "open"}
+        if not option.get("directly_addressed", True):
+            cooldown_s = int(
+                (load_engine_config().get("decision") or {}).get("speaker_cooldown_seconds", 30)
+            )
+            set_speaker_cooldown(state, npc_id, cooldown_s)
         steps.append(step)
+    if post_appraisals:
+        turn_knowledge["post_appraisals"] = post_appraisals
     update_goals(world, state)
     return state, {
         "steps": steps,
         "transcript": deepcopy(turn["transcript"]),
         "trace": decision_trace,
         "user_entries": deepcopy(turn.get("user_entries", [])),
+        "memory_ids": deepcopy(turn.get("memory_ids") or {}),
+        "commit_events": deepcopy(turn.get("commit_events") or []),
+        "decision_meta": decision_meta,
         "knowledge": turn_knowledge,
         "acc_cognition": deepcopy(turn.get("acc_cognition") or {}),
     }

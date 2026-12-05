@@ -1,0 +1,19 @@
+policy_version: 1
+default_mode: strict_simulation
+modes:
+  strict_simulation:
+    user_can_declare_own_speech: true
+    user_can_declare_own_thought: true
+    user_can_propose_own_action: true
+    user_can_override_npc_emotion: false
+    user_can_override_npc_action: false
+    user_can_inject_world_events: false
+  collaborative_story:
+    user_can_override_npc_emotion: false
+    user_can_override_npc_action: false
+    user_can_inject_world_events: conditional
+  author_mode:
+    allow_ooc_state_commands: true
+commit_authority:
+  allow_llm_direct_state_write: false
+  require_validation_gate: true

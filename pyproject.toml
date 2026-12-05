@@ -13,17 +13,20 @@ dependencies = [
   "uvicorn>=0.34,<1",
   "python-dotenv>=1,<2",
   "httpx>=0.28,<1",
+  "pyyaml>=6,<7",
+  "sqlite-vec>=0.1.6,<1",
 ]
 
 [project.optional-dependencies]
 live = ["google-genai>=2.25,<4", "openai>=2,<3"]
-test = ["pytest>=8,<10", "ruff>=0.11,<1"]
+onnx = ["fastembed>=0.7,<1"]
+test = ["pytest>=8,<10", "ruff>=0.11,<1", "hypothesis>=6.100,<7"]
 
 [tool.setuptools.packages.find]
 include = ["rp_engine*"]
 
 [tool.setuptools.package-data]
-rp_engine = ["data/*.json", "data/**/*.json"]
+rp_engine = ["data/*.json", "data/**/*.json", "data/*.yaml", "data/**/*.yaml", "data/**/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

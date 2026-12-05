@@ -1,0 +1,22 @@
+policy_version: 1
+api_budget:
+  max_llm_calls_per_generation: 2
+  allow_third_llm_call_on_error: false
+validation:
+  require_plan_step_id_match: true
+  block_unpermitted_facts: true
+  block_private_thought_leakage: true
+  check_addressing_consistency: true
+  semantic_classifier:
+    enabled: false
+    provider: local_onnx_nli
+    reversal_confidence_threshold: 0.80
+local_repair:
+  enabled: true
+  strip_markdown_fence: true
+  repair_minor_json_syntax: false
+  drop_isolated_thought_leak: false
+on_failure:
+  commit_partial_state: false
+  on_semantic_reversal: strict_abort
+  allow_one_click_expression_retry_from_s2: true

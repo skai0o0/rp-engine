@@ -76,6 +76,9 @@ class RetryRequest(Contract):
     branch_id: Key
     mode: Literal["expression", "decision", "full"] = "expression"
     recompile_acc: bool = False
+    exclude_action_ids: list[Key] = Field(default_factory=list, max_length=16)
+    decision_seed: int | None = None
+    decision_temperature: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class EditTurnRequest(Contract):
@@ -180,7 +183,28 @@ class ActionScores(Contract):
 
 
 class EmotionDelta(Contract):
-    metric: Literal["anger", "trust", "concern", "curiosity"]
+    metric: Literal[
+        "anger",
+        "trust",
+        "concern",
+        "curiosity",
+        "joy",
+        "sadness",
+        "fear",
+        "anxiety",
+        "frustration",
+        "relief",
+        "hope",
+        "affection",
+        "satisfaction",
+        "stress",
+        "affinity",
+        "respect",
+        "familiarity",
+        "attachment",
+        "resentment",
+        "tension",
+    ]
     delta: float = Field(ge=-0.5, le=0.5)
 
 
@@ -196,6 +220,16 @@ class Candidate(Contract):
     fact_ids: list[Key] = Field(max_length=5)
     target_id: Key = "user"
     cue: str = Field(default="", max_length=240)
+    secondary_intent: Literal[
+        "none",
+        "acknowledge",
+        "explain",
+        "ask",
+        "respond",
+        "decline",
+        "reassure",
+        "listen",
+    ] = "none"
     scores: ActionScores = Field(default_factory=ActionScores)
     emotion_deltas: list[EmotionDelta] = Field(default_factory=list, max_length=4)
     belief_proposals: list[BeliefProposal] = Field(default_factory=list, max_length=2)
@@ -211,6 +245,8 @@ class WrittenMessage(Contract):
     step_id: Key
     speaker_id: Key
     text: Text
+    speech_act: str = Field(default="", max_length=60)
+    emotion_tone: str = Field(default="", max_length=60)
 
 
 class ExpressionOutput(Contract):

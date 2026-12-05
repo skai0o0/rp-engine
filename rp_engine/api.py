@@ -18,6 +18,7 @@ from .acc import (
     normalize_acc_config,
     preview_acc_context,
 )
+from .config import load_engine_config, policy_versions_summary
 from .contracts import (
     AccPreviewRequest,
     AccUpdateRequest,
@@ -33,6 +34,7 @@ from .contracts import (
     WorldImportRequest,
 )
 from .knowledge import get_knowledge_status, is_valid_genre
+from .memory import embedding_status
 from .presentation import build_presentation_view
 from .service import (
     Backend,
@@ -183,6 +185,14 @@ def create_app(
     async def read_acc_presets():
         return {"presets": load_acc_presets()}
 
+    @app.get(router + "/config/policies")
+    async def read_config_policies():
+        return {
+            "versions": policy_versions_summary(),
+            "embedding": embedding_status(),
+            "api_budget": load_engine_config()["api_budget"],
+        }
+
     @app.get(router + "/models/profiles")
     async def read_model_profiles():
         from .providers import _COGNITION_MODELS, _COGNITION_REASONING, _EXPRESSION_MODELS
@@ -320,6 +330,20 @@ def create_app(
         if not _scope_allowed(scope):
             return error_response("scope_forbidden", 403)
         return build_presentation_view(app.state.service.store.session(session_id), scope=scope)
+
+    @app.get(router + "/sessions/{session_id}/events")
+    async def read_session_events(
+        session_id: str,
+        scope: Literal["player", "author", "debug"] = Query("player"),
+        branch_id: str | None = Query(None),
+        limit: int = Query(50, ge=1, le=200),
+    ):
+        if not _scope_allowed(scope):
+            return error_response("scope_forbidden", 403)
+        events = app.state.service.store.list_events(session_id, branch_id=branch_id, limit=limit)
+        if scope == "player":
+            events = [ev for ev in events if "user" in (ev.get("witnesses") or [])]
+        return {"events": events, "scope": scope}
 
     @app.post(router + "/sessions/{session_id}/rename")
     async def rename_active_session(session_id: str, body: SessionRenameRequest):

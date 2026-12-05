@@ -1,0 +1,11 @@
+hard_boundaries:
+  - "Không tha thứ vội vàng khi còn tức giận"
+  - "Không chấp nhận lời mời ép buộc"
+  - "Giữ ranh giới riêng tư cá nhân"
+action_thresholds:
+  physical_contact:
+    min_trust: 0.65
+    max_anger: 0.30
+    require_explicit_consent: true
+  accept_invitation:
+    require_explicit_willingness: true

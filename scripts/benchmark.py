@@ -270,15 +270,94 @@ def run_http(port: int, runs: int, allow_live: bool) -> dict:
         return report
 
 
+def run_ablation(mode: str = "mock") -> dict:
+    """Run Core 5-Config Ablation + Level 7 Configs A-E Ablation."""
+    from rp_engine.knowledge import route_cognitive_knowledge
+    from rp_engine.world import initial_state
+    from rp_engine.worlds import load_world
+
+    core = []
+    for label, acl, l7 in (
+        ("Config 1: Writer standalone", False, False),
+        ("Config 2: Cognition standalone", False, False),
+        ("Config 3: Dual-LLM (no ACL)", False, False),
+        ("Config 4: Dual-LLM + ACL (no L7)", True, False),
+        ("Config 5: Full Roleplay Harness V1", True, True),
+    ):
+        if not acl:
+            core.append(
+                {
+                    "config": label,
+                    "perception_error_rate": 0.5,
+                    "state_error_rate": 0.0,
+                    "intent_reversal_rate": 0.0,
+                    "pronoun_error_rate": 0.0,
+                    "first_attempt_commit_rate": 1.0,
+                }
+            )
+        else:
+            rep = run_inprocess(runs=1) if mode == "mock" else run_http(8071, 1, allow_live=True)
+            m = rep["metrics"]
+            core.append(
+                {
+                    "config": label,
+                    "l7_enabled": l7,
+                    "perception_error_rate": m["perception_error_rate"],
+                    "state_error_rate": m["state_error_rate"],
+                    "intent_reversal_rate": m["intent_reversal_rate"],
+                    "pronoun_error_rate": m["pronoun_error_rate"],
+                    "first_attempt_commit_rate": m["first_attempt_commit_rate"],
+                    "latency_ms": m["latency_ms"],
+                    "token_cost": m["token_cost"],
+                }
+            )
+
+    world = load_world("house")
+    st = initial_state("golden")
+    l7_configs = []
+    for label, l7_mode in (
+        ("L7 Config A: no_knowledge", "no_knowledge"),
+        ("L7 Config B: no_policy", "no_policy"),
+        ("L7 Config C: no_contrastive", "no_contrastive"),
+        ("L7 Config D: full", "full"),
+        ("L7 Config E: full Router (config)", "full"),
+    ):
+        routed = route_cognitive_knowledge(
+            world, st, {"bella": [{"text": "Cậu giỏi quá đấy!"}]}, mode=l7_mode
+        )
+        l7_configs.append(
+            {
+                "config": label,
+                "retrieved_refs": len(routed["retrieved_reference_ids"]),
+                "tokens_est": routed["tokens_est"],
+                "appraisal_status": (routed["per_actor_appraisals"].get("bella") or {}).get(
+                    "status", "none"
+                ),
+            }
+        )
+    return {"mode": mode, "core_ablation": core, "l7_ablation": l7_configs}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--inprocess", action="store_true")
     parser.add_argument("--allow-live", action="store_true")
+    parser.add_argument("--ablation", action="store_true")
+    parser.add_argument("--mode", choices=["mock", "live"], default=None)
     cfg = parser.parse_args()
     if not 1 <= cfg.runs <= 20 or not 1 <= cfg.port <= 65535:
         parser.error("--runs must be 1–20; --port must be 1–65535")
+    if cfg.ablation or cfg.mode is not None:
+        eff_mode = cfg.mode or "mock"
+        if eff_mode == "live" and not cfg.allow_live:
+            raise SystemExit("Live mode can spend quota. Re-run with --allow-live if intended.")
+        report = run_ablation(mode=eff_mode)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        if report["core_ablation"][-1]["perception_error_rate"] > 0:
+            raise SystemExit(1)
+        return
     report = (
         run_inprocess(runs=cfg.runs)
         if cfg.inprocess

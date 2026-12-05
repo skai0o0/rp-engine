@@ -12,6 +12,85 @@ def approx_tokens(obj: object) -> int:
     return max(1, (len(encoded.encode("utf-8")) + 2) // 3)
 
 
+def order_cognition_for_cache(context: dict) -> dict:
+    """Order JSON payload blocks from most-stable prefix -> most-volatile task for Prompt Caching."""
+    ordered: dict = {}
+    if "reference_knowledge" in context:
+        ordered["reference_knowledge"] = context["reference_knowledge"]
+    actor_key_order = (
+        "npc_id",
+        "name",
+        "directly_addressed",
+        "boundaries",
+        "appraisal_profile",
+        "memories",
+        "facts",
+        "beliefs",
+        "open_questions",
+        "goals",
+        "relationship",
+        "emotions",
+        "needs",
+        "appraisal",
+        "acc_context",
+        "evidence",
+        "options",
+    )
+    if "actors" in context:
+        actors_out = []
+        for actor in context["actors"]:
+            item = {k: actor[k] for k in actor_key_order if k in actor}
+            for k, v in actor.items():
+                if k not in item:
+                    item[k] = v
+            actors_out.append(item)
+        ordered["actors"] = actors_out
+    if "events" in context:
+        ordered["events"] = context["events"]
+    for k, v in context.items():
+        if k not in ordered:
+            ordered[k] = v
+    return ordered
+
+
+def order_expression_for_cache(context: dict) -> dict:
+    """Order Expression step keys from stable voice/genre/pronouns -> volatile task/cue/speech."""
+    step_key_order = (
+        "step_id",
+        "speaker_id",
+        "speaker",
+        "genre",
+        "genre_style",
+        "voice",
+        "pronouns",
+        "audience_ids",
+        "memories",
+        "recent_dialogue",
+        "relationship_mood",
+        "acc_context",
+        "intent",
+        "secondary_intent",
+        "cue",
+        "facts",
+        "forbidden_outcomes",
+        "heard_speech",
+    )
+    ordered: dict = {}
+    if "steps" in context:
+        steps_out = []
+        for st in context["steps"]:
+            item = {k: st[k] for k in step_key_order if k in st}
+            for k, v in st.items():
+                if k not in item:
+                    item[k] = v
+            steps_out.append(item)
+        ordered["steps"] = steps_out
+    for k, v in context.items():
+        if k not in ordered:
+            ordered[k] = v
+    return ordered
+
+
 def apply_cognition_budget(
     context: dict,
     max_tokens: int = 8000,
@@ -86,7 +165,8 @@ def apply_cognition_budget(
 
     ref_est = approx_tokens(ref) if isinstance(ref, dict) else 0
     acc_est = sum(approx_tokens(a["acc_context"]) for a in actors if a.get("acc_context"))
-    return trimmed, {
+    ordered = order_cognition_for_cache(trimmed)
+    return ordered, {
         "cognition_tokens_est": est,
         "reference_tokens_est": ref_est,
         "acc_cognition_tokens_est": acc_est,
@@ -130,7 +210,8 @@ def apply_expression_budget(context: dict, max_tokens: int = 4000) -> tuple[dict
             est = approx_tokens(trimmed)
 
     acc_est = sum(approx_tokens(st["acc_context"]) for st in steps if st.get("acc_context"))
-    return trimmed, {
+    ordered = order_expression_for_cache(trimmed)
+    return ordered, {
         "expression_tokens_est": est,
         "acc_expression_tokens_est": acc_est,
         "trimmed_layers": layers_trimmed,

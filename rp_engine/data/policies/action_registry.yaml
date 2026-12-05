@@ -1,0 +1,54 @@
+policy_version: 1
+actions:
+  move:
+    parameters: [actor_id, destination_id]
+    requires_resolution: false
+    preconditions: [actor_exists, destination_exists, path_accessible, actor_can_move]
+    effects: [update_location, recalculate_perception, emit_movement_event]
+  open:
+    parameters: [actor_id, door_id]
+    requires_resolution: false
+    preconditions: [door_adjacent, not_locked]
+    effects: [open_door, recalculate_perception]
+  close:
+    parameters: [actor_id, door_id]
+    requires_resolution: false
+    preconditions: [door_adjacent]
+    effects: [close_door, recalculate_perception]
+  take:
+    parameters: [actor_id, item_id]
+    requires_resolution: false
+    preconditions: [same_location]
+    effects: [transfer_to_inventory]
+  drop:
+    parameters: [actor_id, item_id]
+    requires_resolution: false
+    preconditions: [in_inventory]
+    effects: [place_in_room]
+  use:
+    parameters: [actor_id, item_id, target_id]
+    requires_resolution: false
+    preconditions: [in_inventory]
+    effects: [unlock_or_activate]
+  invite:
+    parameters: [actor_id, target_id]
+    requires_resolution: true
+    preconditions: [actor_present_or_adjacent]
+    possible_outcomes: [accepted, declined]
+  hold_hand:
+    parameters: [actor_id, target_id]
+    requires_resolution: true
+    preconditions: [same_location, actor_capable, target_awake]
+    possible_outcomes: [accepted, pulled_away, dodged]
+  remain_silent:
+    parameters: [actor_id]
+    engine_baseline_injected: true
+    requires_resolution: false
+    preconditions: []
+    effects: [preserve_floor]
+  observe:
+    parameters: [actor_id, target_id]
+    engine_baseline_injected: true
+    requires_resolution: false
+    preconditions: [actor_awake]
+    effects: [shift_attention]

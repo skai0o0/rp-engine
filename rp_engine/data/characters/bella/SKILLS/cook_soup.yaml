@@ -1,0 +1,10 @@
+skill_id: cook_soup
+name: Nấu bữa tối trong bếp
+location_required: kitchen
+interruptible: true
+typical_duration_seconds: 900
+requirements:
+  energy_min: 0.25
+steps:
+  - "Chuẩn bị nguyên liệu trên bàn bếp"
+  - "Trông nồi súp và nêm gia vị vừa ăn"

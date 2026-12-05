@@ -1,0 +1,55 @@
+policy_version: 1
+utility_ai:
+  score_formula: weighted_sum
+  soft_constraint_penalties:
+    low_energy_threshold: 0.75
+    low_energy_action_penalty: -0.18
+    high_annoyance_threshold: 0.70
+    cooperative_action_penalty: -0.22
+social_arbiter:
+  max_messages_per_turn: 6
+  allow_multi_intent_blending: true
+  defer_only_never_invert_intent: true
+  recent_speaker_decay_penalty: 0.15
+  cooldown_penalty: 0.35
+relationship_caps:
+  trust:
+    min: 0.0
+    max: 1.0
+    max_gain: 0.03
+    max_loss: 0.15
+  affinity:
+    min: -1.0
+    max: 1.0
+    max_gain: 0.05
+    max_loss: 0.12
+  respect:
+    min: 0.0
+    max: 1.0
+    max_gain: 0.04
+    max_loss: 0.10
+  familiarity:
+    min: 0.0
+    max: 1.0
+    max_gain: 0.03
+    max_loss: 0.00
+  attachment:
+    min: 0.0
+    max: 1.0
+    max_gain: 0.02
+    max_loss: 0.08
+  romantic_interest:
+    min: 0.0
+    max: 1.0
+    max_gain: 0.02
+    max_loss: 0.10
+  resentment:
+    min: 0.0
+    max: 1.0
+    max_gain: 0.15
+    max_loss: 0.05
+  tension:
+    min: 0.0
+    max: 1.0
+    max_gain: 0.20
+    max_loss: 0.15

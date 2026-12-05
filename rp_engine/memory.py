@@ -1,4 +1,4 @@
-"""ACL-filtered Hybrid Memory RAG: SQLite FTS5 + Semantic Cosine + RRF (0 generative LLM calls)."""
+"""ACL-filtered Hybrid Memory RAG: SQLite FTS5 + sqlite-vec KNN + RRF + Lifecycle (0 LLM calls)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ import math
 import os
 import re
 import sqlite3
+import struct
 import zlib
 from contextlib import closing
+from functools import cache
 from unicodedata import category, normalize
 
 _STOPWORDS = frozenset(
@@ -92,6 +94,7 @@ _STOPWORDS = frozenset(
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 # Deterministic semantic concept dimensions (240..247) for Vietnamese RP themes.
+_LOCAL_DIM = 256
 _CONCEPT_CLUSTERS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (
         240,
@@ -117,7 +120,20 @@ _CONCEPT_CLUSTERS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (247, ("khoa", "chia khoa", "cua", "mo khoa", "kho")),
 )
 
+MEMORY_HALF_LIVES_SECONDS: dict[str, float | None] = {
+    "dialogue_detail": 3 * 86400.0,
+    "daily_event": 7 * 86400.0,
+    "emotional": 30 * 86400.0,
+    "important": 90 * 86400.0,
+    "personal_knowledge": 180 * 86400.0,
+    "core_identity": None,
+    "world_truth": None,
+    "active_commitment": None,
+}
+
 _GOOGLE_EMBED_CACHE: dict[str, list[float]] = {}
+_ONNX_EMBED_CACHE: dict[str, list[float]] = {}
+_DEFAULT_ONNX_MODEL = "intfloat/multilingual-e5-small"
 
 
 def _fold(text: str) -> str:
@@ -164,6 +180,17 @@ def _semantic_vector(text: str) -> dict[int, float]:
     return {k: v / norm for k, v in vec.items()}
 
 
+def _dense_vector_local(text: str) -> list[float]:
+    sparse = _semantic_vector(text)
+    if not sparse:
+        return []
+    dense = [0.0] * _LOCAL_DIM
+    for idx, val in sparse.items():
+        if 0 <= idx < _LOCAL_DIM:
+            dense[idx] = float(val)
+    return dense
+
+
 def _cosine_sparse(a: dict[int, float], b: dict[int, float]) -> float:
     if not a or not b:
         return 0.0
@@ -187,21 +214,133 @@ def _google_embedding(text: str) -> list[float] | None:
 
         with genai.Client(enterprise=False, api_key=key) as client:
             res = client.models.embed_content(model="gemini-embedding-001", contents=text)
-            vals = list(res.embeddings[0].values)
+            vals = [float(v) for v in res.embeddings[0].values]
             if vals:
                 _GOOGLE_EMBED_CACHE[digest] = vals
                 return vals
-    except Exception:  # noqa: BLE001 - safe fallback to deterministic local semantic vector
+    except Exception:  # noqa: BLE001 - safe fallback to local vector
         return None
     return None
 
 
+@cache
+def _get_onnx_embedder(model_name: str):
+    from fastembed import TextEmbedding
+
+    return TextEmbedding(model_name=model_name)
+
+
+def _onnx_embedding(text: str, *, is_query: bool = False) -> list[float] | None:
+    """Opt-in local ONNX INT8 embedding via fastembed (`RP_EMBEDDING_MODE=onnx`)."""
+    if os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower() != "onnx":
+        return None
+    model_name = os.environ.get("RP_ONNX_EMBEDDING_MODEL", _DEFAULT_ONNX_MODEL).strip()
+    prefixed = f"{'query' if is_query else 'passage'}: {text.strip()}"
+    digest = hashlib.sha256(f"{model_name}:{prefixed}".encode()).hexdigest()
+    if digest in _ONNX_EMBED_CACHE:
+        return _ONNX_EMBED_CACHE[digest]
+    try:
+        embedder = _get_onnx_embedder(model_name)
+        vals = [float(x) for x in next(iter(embedder.embed([prefixed])))]
+        if vals:
+            _ONNX_EMBED_CACHE[digest] = vals
+            return vals
+    except Exception:  # noqa: BLE001 - safe offline fallback
+        return None
+    return None
+
+
+def _dense_embedding(text: str, *, is_query: bool = False) -> tuple[list[float], str]:
+    mode = os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower()
+    if mode == "onnx" and (vec := _onnx_embedding(text, is_query=is_query)) is not None:
+        return vec, "onnx"
+    if mode == "google" and (vec := _google_embedding(text)) is not None:
+        return vec, "google"
+    return _dense_vector_local(text), "local"
+
+
+def _sqlite_vec_available() -> bool:
+    try:
+        import sqlite_vec
+
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+            conn.execute("select vec_version()").fetchone()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def embedding_status() -> dict[str, object]:
+    """Report active embedding strategy & `sqlite-vec` availability (no network probes)."""
+    mode = os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower() or "local"
+    onnx_installed = False
+    try:
+        import fastembed  # noqa: F401
+
+        onnx_installed = True
+    except ImportError:
+        onnx_installed = False
+    return {
+        "mode": mode,
+        "onnx_model": os.environ.get("RP_ONNX_EMBEDDING_MODEL", _DEFAULT_ONNX_MODEL).strip(),
+        "onnx_installed": onnx_installed,
+        "sqlite_vec_enabled": _sqlite_vec_available(),
+    }
+
+
 def _cosine_dense(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(x * x for x in b))
     if na <= 0.0 or nb <= 0.0:
         return 0.0
     return sum(x * y for x, y in zip(a, b, strict=True)) / (na * nb)
+
+
+def _sqlite_vec_knn(
+    query_vec: list[float], doc_vecs: list[tuple[str, list[float]]]
+) -> dict[str, float] | None:
+    if not query_vec or not doc_vecs:
+        return {}
+    dim = len(query_vec)
+    valid = [(mid, vec) for mid, vec in doc_vecs if len(vec) == dim and any(vec)]
+    if not valid or not any(query_vec):
+        return {}
+    try:
+        import sqlite_vec
+
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+            conn.execute(
+                f"CREATE VIRTUAL TABLE mem_vec USING vec0("
+                f"mem_id TEXT PRIMARY KEY, embedding float[{dim}] distance_metric=cosine)"
+            )
+            pack_fmt = f"<{dim}f"
+            conn.executemany(
+                "INSERT INTO mem_vec(mem_id, embedding) VALUES (?, ?)",
+                [(mid, struct.pack(pack_fmt, *vec)) for mid, vec in valid],
+            )
+            q_blob = struct.pack(pack_fmt, *query_vec)
+            rows = conn.execute(
+                "SELECT mem_id, distance FROM mem_vec WHERE embedding MATCH ? AND k = ? ORDER BY distance",
+                (q_blob, len(valid)),
+            ).fetchall()
+        out: dict[str, float] = {}
+        for mid, dist in rows:
+            if dist is None or not math.isfinite(float(dist)):
+                continue
+            sim = max(0.0, 1.0 - float(dist))
+            if sim > 0.05:
+                out[str(mid)] = sim
+        return out
+    except Exception:  # noqa: BLE001 - safe fallback to pure Python cosine
+        return None
 
 
 def _clock_str(clock_seconds: int) -> str:
@@ -218,7 +357,7 @@ def _dedupe(items: list[str]) -> list[str]:
 
 
 def normalize_memory(mem_id: str, raw: dict, world: dict) -> dict:
-    """Normalize V0.1/V0.2/V0.3 episodic memory & summary records."""
+    """Normalize V0.1/V0.2/V0.3/V1 episodic memory & summary records."""
     fact_id = raw.get("fact_id")
     content = raw.get("content")
     if not content and fact_id and fact_id in world.get("fact_catalog", {}):
@@ -232,11 +371,13 @@ def normalize_memory(mem_id: str, raw: dict, world: dict) -> dict:
             "Hôm qua có chuyện gì ở sinh nhật Bella?",
             "Người chơi từng hứa gì với Bella?",
         ]
+    default_type = "important" if fact_id else "dialogue_detail"
     return {
         "id": mem_id,
         "content": content,
         "witnesses": list(raw.get("witnesses") or []),
         "retrieval_questions": questions,
+        "memory_type": str(raw.get("memory_type") or default_type),
         "turn": int(raw.get("turn", 0)),
         "clock": raw.get("clock", ""),
         "location": raw.get("location", ""),
@@ -256,7 +397,7 @@ def retrieve_memories(
     limit: int = 5,
     recent_limit: int = 2,
 ) -> list[dict]:
-    """Pre-filter memories + summaries by Knowledge ACL (`witnesses`), then fuse FTS5 + Semantic via RRF."""
+    """Pre-filter memories + summaries by Knowledge ACL (`witnesses`), then fuse FTS5 + sqlite-vec via RRF."""
     memories = state.get("memories") or {}
     eligible = [
         normalize_memory(mem_id, raw, world)
@@ -304,20 +445,30 @@ def retrieve_memories(
             raw_bm25 = abs(float(rank))
             lexical_scores[mem_id] = raw_bm25 / (1.0 + raw_bm25)
 
-    # Channel 2: Semantic cosine similarity on ACL-eligible pool
+    # Channel 2: Vector KNN via sqlite-vec on ACL-eligible pool
     semantic_scores: dict[str, float] = {}
     cleaned_query = query_text.strip()
     if cleaned_query:
-        dense_q = _google_embedding(cleaned_query)
-        q_vec = _semantic_vector(cleaned_query)
+        q_dense, backend_mode = _dense_embedding(cleaned_query, is_query=True)
+        doc_vecs: list[tuple[str, list[float]]] = []
         for mem in eligible:
             doc_text = " | ".join([mem["content"], *mem["retrieval_questions"]])
-            if dense_q is not None and (dense_d := _google_embedding(doc_text)) is not None:
-                sim = _cosine_dense(dense_q, dense_d)
+            if backend_mode == "onnx":
+                d_vec = _onnx_embedding(doc_text, is_query=False)
+            elif backend_mode == "google":
+                d_vec = _google_embedding(doc_text)
             else:
-                sim = _cosine_sparse(q_vec, _semantic_vector(doc_text))
-            if sim > 0.05:
-                semantic_scores[mem["id"]] = sim
+                d_vec = _dense_vector_local(doc_text)
+            if d_vec:
+                doc_vecs.append((mem["id"], d_vec))
+        vec_scores = _sqlite_vec_knn(q_dense, doc_vecs) if q_dense else {}
+        if vec_scores is not None:
+            semantic_scores = vec_scores
+        else:
+            for mid, d_vec in doc_vecs:
+                sim = _cosine_dense(q_dense, d_vec)
+                if sim > 0.05:
+                    semantic_scores[mid] = sim
 
     # Reciprocal Rank Fusion (RRF, k=60)
     rrf_scores: dict[str, float] = {}
@@ -434,6 +585,7 @@ def record_turn_memories(
                 "content": f"{prefix}: {text}",
                 "witnesses": witnesses,
                 "retrieval_questions": _dialogue_questions(user_name, text),
+                "memory_type": "daily_event" if kind == "emote" else "dialogue_detail",
                 "turn": turn,
                 "clock": clock,
                 "location": entry.get("location", state["positions"][user_id]),
@@ -463,12 +615,18 @@ def record_turn_memories(
         speaker_name = step["speaker"]
         witnesses = _dedupe([speaker_id, *step.get("audience_ids", [])])
         mem_id = f"mem_t{turn}_n{index}"
+        mtype = (
+            "important"
+            if step.get("facts")
+            else ("emotional" if step.get("forbidden_outcomes") else "dialogue_detail")
+        )
         memories.setdefault(
             mem_id,
             {
                 "content": f"{speaker_name}: {text}",
                 "witnesses": witnesses,
                 "retrieval_questions": _dialogue_questions(speaker_name, text),
+                "memory_type": mtype,
                 "turn": turn,
                 "clock": clock,
                 "location": state["positions"].get(speaker_id, ""),
@@ -493,17 +651,40 @@ def record_turn_memories(
         del recent_log[:-24]
 
 
+def reinforce_memories(state: dict, memory_ids: list[str]) -> int:
+    """Reinforce recalled episodic memories ONLY on committed turns (§28)."""
+    memories = state.get("memories") or {}
+    count = 0
+    for mem_id in dict.fromkeys(memory_ids):
+        raw = memories.get(mem_id)
+        if not isinstance(raw, dict):
+            continue
+        raw["recall_count"] = min(20, max(0, int(raw.get("recall_count", 0))) + 1)
+        if "recall_strength" in raw:
+            raw["recall_strength"] = round(min(1.0, float(raw["recall_strength"]) + 0.05), 4)
+        count += 1
+    return count
+
+
 def apply_memory_decay(state: dict, elapsed_seconds: int) -> None:
-    """Apply gentle half-life decay to episodic memories without deleting records."""
+    """Apply type-specific half-life decay with recall reinforcement (§28)."""
     if elapsed_seconds <= 0:
         return
-    base_half_life = 3 * 86400.0
     for raw in (state.get("memories") or {}).values():
-        if "recall_strength" not in raw or "fact_id" in raw:
+        if not isinstance(raw, dict) or "recall_strength" not in raw or "fact_id" in raw:
+            continue
+        mtype = str(raw.get("memory_type") or "dialogue_detail")
+        base_half_life = MEMORY_HALF_LIVES_SECONDS.get(mtype, 3 * 86400.0)
+        if base_half_life is None:
             continue
         importance = float(raw.get("importance", 0.5))
         intensity = float(raw.get("emotional_intensity", 0.35))
-        half_life = base_half_life * (1.0 + 3.0 * importance + 2.0 * intensity)
+        recall_count = min(20, max(0, int(raw.get("recall_count", 0))))
+        half_life = (
+            base_half_life
+            * (1.0 + 3.0 * importance + 2.0 * intensity)
+            * (1.0 + 0.15 * recall_count)
+        )
         decayed = float(raw["recall_strength"]) * math.pow(2.0, -elapsed_seconds / half_life)
         raw["recall_strength"] = round(max(0.05, min(1.0, decayed)), 4)
 

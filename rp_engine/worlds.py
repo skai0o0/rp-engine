@@ -10,6 +10,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from .config import load_character_pack
+
 _BUILTIN_WORLDS = frozenset({"house", "cafe_rain"})
 _WORLD_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,48}$")
 _DEFAULT_DURATIONS = {
@@ -35,7 +37,25 @@ def custom_worlds_dir() -> Path:
 
 @cache
 def _load_json(path_str: str) -> dict:
-    return json.loads(Path(path_str).read_text(encoding="utf-8"))
+    raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    actors = raw.get("actors")
+    if isinstance(actors, dict) and any(
+        isinstance(cfg, dict) and cfg.get("character_pack") for cfg in actors.values()
+    ):
+        raw = deepcopy(raw)
+        for npc_id, cfg in raw["actors"].items():
+            if not isinstance(cfg, dict) or not cfg.get("character_pack"):
+                continue
+            pack = load_character_pack(str(cfg["character_pack"]))
+            merged = deepcopy(pack)
+            for key, val in cfg.items():
+                if isinstance(val, dict) and isinstance(merged.get(key), dict):
+                    merged[key] = {**merged[key], **val}
+                elif key != "character_pack" and val is not None:
+                    merged[key] = val
+            merged.setdefault("name", npc_id)
+            raw["actors"][npc_id] = merged
+    return raw
 
 
 def _world_paths() -> list[Path]:

@@ -1,0 +1,16 @@
+policy_version: 1
+channels:
+  thought:
+    observable: false
+    audible: false
+    owner_only: true
+    bypass_on_shout: false
+  speech:
+    whisper_max_hops_open: 0
+    normal_max_hops_open: 0
+    shout_max_hops_open: 1
+    closed_door_attenuation: 0.85
+    sleeping_blocks_normal_speech: true
+  digital_channel:
+    ignore_physical_distance: true
+    requires_device_access: true

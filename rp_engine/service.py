@@ -11,8 +11,9 @@ from unicodedata import normalize
 
 from pydantic import ValidationError
 
-from .acc import cognition_acc_hash, compile_acc_stage, default_acc_config
+from .acc import DEFAULT_ACC_LIMITS, cognition_acc_hash, compile_acc_stage, default_acc_config
 from .budget import apply_cognition_budget, apply_expression_budget, compress_old_memories
+from .config import policy_versions_summary
 from .contracts import (
     CognitiveProposal,
     EditTurnRequest,
@@ -21,10 +22,22 @@ from .contracts import (
     TurnRequest,
 )
 from .knowledge import get_knowledge_status
-from .memory import apply_memory_decay, normalize_memory, record_turn_memories
+from .memory import (
+    apply_memory_decay,
+    embedding_status,
+    normalize_memory,
+    record_turn_memories,
+    reinforce_memories,
+)
 from .parser import parse_free_text
 from .providers import ModelResult as Result
 from .providers import ProviderError
+from .simulation import (
+    advance_needs,
+    apply_emotion_decay,
+    ensure_simulation_state,
+    propagate_npc_beliefs,
+)
 from .store import Store, StoreError
 from .world import (
     inventory_view,
@@ -282,6 +295,25 @@ def public_inspector(data: dict, *, scope: str = "debug") -> dict:
                 "relationships": deepcopy(state["relationships"][npc_id])
                 if scope != "player"
                 else {},
+                "emotions": deepcopy((state.get("emotions") or {}).get(npc_id, {}))
+                if scope != "player"
+                else {},
+                "mood": deepcopy((state.get("mood") or {}).get(npc_id, {}))
+                if scope != "player"
+                else {},
+                "needs": deepcopy((state.get("needs") or {}).get(npc_id, {}))
+                if scope != "player"
+                else {},
+                "activity_task": deepcopy((state.get("activity_tasks") or {}).get(npc_id))
+                if scope != "player"
+                else None,
+                "relationship_edges": {
+                    k: deepcopy(v)
+                    for k, v in (state.get("relationship_graph") or {}).items()
+                    if k.startswith(f"{npc_id}->")
+                }
+                if scope != "player"
+                else {},
                 "knowledge": knowledge_list,
                 "beliefs": deepcopy((state.get("beliefs") or {}).get(npc_id, []))
                 if scope != "player"
@@ -326,6 +358,8 @@ def public_inspector(data: dict, *, scope: str = "debug") -> dict:
         else {},
         "knowledge_status": get_knowledge_status(),
         "last_knowledge": last_knowledge,
+        "config_versions": policy_versions_summary() if scope == "debug" else {},
+        "embedding": embedding_status() if scope == "debug" else {},
         "branch_id": data["branch_id"],
         "version": data["version"],
         "clock": clock,
@@ -368,6 +402,7 @@ _ACCEPT_CONTACT_RE = re.compile(
     r"(?<!không )(?<!chưa )(?<!đừng )(?<!thôi )"
     r"\b(?:để\s+(?:cậu|anh|em|bạn)\s+(?:nắm|ôm|kéo)|nắm\s+lấy\s+tay\s+(?:cậu|anh|em|bạn)|xích\s+lại\s+gần|kéo\s+lại\s+gần|ôm\s+lấy)\b"
 )
+_VULGAR_PRONOUN_RE = re.compile(r"\b(?:tao|mày|mầy)\b")
 
 
 def _check_forbidden_outcomes(step: dict, folded_text: str) -> None:
@@ -402,7 +437,60 @@ def _check_forbidden_outcomes(step: dict, folded_text: str) -> None:
             raise TurnError("intent_reversal")
 
 
-def render_batch(context: dict, written: ExpressionOutput) -> list[dict]:
+def _check_pronoun_consistency(step: dict, folded_text: str) -> None:
+    if "người chơi" in folded_text:
+        raise TurnError("pronoun_mismatch")
+    pronouns = step.get("pronouns") or {}
+    self_term = str(pronouns.get("self_term") or "").casefold()
+    other_term = str(pronouns.get("other_term") or "").casefold()
+    if {"tao", "mày", "mầy"}.isdisjoint({self_term, other_term}) and _VULGAR_PRONOUN_RE.search(
+        folded_text
+    ):
+        raise TurnError("pronoun_mismatch")
+
+
+def _check_unpermitted_fact_leaks(
+    step: dict, folded_text: str, world: dict | None, state: dict | None
+) -> None:
+    if not world or not state:
+        return
+    permitted_fact_ids = {fact["id"] for fact in step.get("facts", [])}
+    speaker_id = step.get("speaker_id")
+    known_by_speaker = set((state.get("knowledge") or {}).get(speaker_id, {}).keys())
+    forbidden = set(step.get("forbidden_outcomes") or [])
+    for fact_id, fact_cfg in (world.get("fact_catalog") or {}).items():
+        if fact_id in permitted_fact_ids or fact_id in known_by_speaker:
+            continue
+        keywords = list(fact_cfg.get("leak_keywords") or [])
+        if fact_id == "mother_hospitalized" and _HOSPITAL_RE.search(folded_text):
+            raise TurnError(
+                "intent_reversal" if "reveal_other_facts" in forbidden else "unpermitted_fact_leak"
+            )
+        for kw in keywords:
+            kw_folded = normalize("NFC", str(kw)).casefold().strip()
+            if kw_folded and kw_folded in folded_text:
+                raise TurnError(
+                    "intent_reversal"
+                    if "reveal_other_facts" in forbidden
+                    else "unpermitted_fact_leak"
+                )
+
+
+def _check_private_thought_leak(private_thoughts: list[str] | None, folded_text: str) -> None:
+    for thought in private_thoughts or []:
+        t_folded = normalize("NFC", str(thought)).casefold().strip()
+        if len(t_folded) >= 8 and t_folded in folded_text:
+            raise TurnError("private_thought_leak")
+
+
+def render_batch(
+    context: dict,
+    written: ExpressionOutput,
+    *,
+    world: dict | None = None,
+    state: dict | None = None,
+    private_thoughts: list[str] | None = None,
+) -> list[dict]:
     steps = context["steps"]
     if len(steps) != len(written.messages):
         raise TurnError("writer_plan_mismatch")
@@ -416,11 +504,17 @@ def render_batch(context: dict, written: ExpressionOutput) -> list[dict]:
         for row in context.get("transcript", [])
         if _visible_to_player(row)
     ]
+    thoughts = list(
+        private_thoughts if private_thoughts is not None else context.get("_private_thoughts") or []
+    )
     for step, msg in zip(steps, written.messages, strict=True):
         if msg.step_id != step["step_id"] or msg.speaker_id != step["speaker_id"]:
             raise TurnError("writer_plan_mismatch")
         folded = normalize("NFC", msg.text).casefold()
         _check_forbidden_outcomes(step, folded)
+        _check_pronoun_consistency(step, folded)
+        _check_unpermitted_fact_leaks(step, folded, world, state)
+        _check_private_thought_leak(thoughts, folded)
         if _visible_to_player(step):
             # Facts and recipients are fixed in S2. The engine, not prose, renders mandatory disclosure.
             disclosure = step.get("disclosure")
@@ -440,6 +534,7 @@ class TurnService:
         self.deadline = deadline
         self.tasks: dict[asyncio.Task, tuple[str, str]] = {}
         self._cancelled_gens: set[str] = set()
+        self._private_thoughts: dict[str, list[str]] = {}
 
     def submit(
         self,
@@ -461,6 +556,10 @@ class TurnService:
                 bool(getattr(req, "recompile_acc", False)) if retry_of is not None else False
             )
 
+        exclude_action_ids = list(getattr(req, "exclude_action_ids", []) or [])
+        decision_seed = getattr(req, "decision_seed", None)
+        decision_temperature = getattr(req, "decision_temperature", None)
+        ephemeral_thoughts: list[str] = []
         if edit_of is not None or isinstance(req, TurnRequest):
             if req.raw_text is not None:
                 if edit_of is not None:
@@ -470,18 +569,22 @@ class TurnService:
                     base_state = self.store.snapshot_state(
                         session_id, req.branch_id, req.expected_state_version
                     )
-                segments = parse_free_text(
+                parsed = parse_free_text(
                     req.raw_text,
                     world_for_state(base_state),
                     base_state,
                     default_target=req.default_target,
                 )
             else:
-                segments = [
-                    segment.model_dump(exclude_none=True)
-                    for segment in (req.segments or [])
-                    if segment.kind != "thought"
-                ]
+                parsed = [segment.model_dump(exclude_none=True) for segment in (req.segments or [])]
+            for seg in parsed:
+                if (
+                    seg.get("kind") == "thought"
+                    and isinstance(seg.get("text"), str)
+                    and (txt := seg["text"].strip())
+                ):
+                    ephemeral_thoughts.append(txt)
+            segments = [seg for seg in parsed if seg.get("kind") != "thought"]
         else:
             segments = []
         if not segments and (effective_retry_of is None or edit_of is not None):
@@ -495,6 +598,9 @@ class TurnService:
                     retry_mode,
                     recompile_acc,
                     edit_of is not None,
+                    exclude_action_ids,
+                    decision_seed,
+                    decision_temperature,
                     segments,
                 ],
                 sort_keys=True,
@@ -514,9 +620,19 @@ class TurnService:
             retry_mode=retry_mode,
         )
         if created:
+            if ephemeral_thoughts:
+                self._private_thoughts[gen["id"]] = ephemeral_thoughts
             task = asyncio.create_task(
                 self._run(
-                    session_id, gen["id"], segments, effective_retry_of, retry_mode, recompile_acc
+                    session_id,
+                    gen["id"],
+                    segments,
+                    effective_retry_of,
+                    retry_mode,
+                    recompile_acc,
+                    exclude_action_ids=exclude_action_ids,
+                    decision_seed=decision_seed,
+                    decision_temperature=decision_temperature,
                 )
             )
             self.tasks[task] = (session_id, gen["id"])
@@ -559,6 +675,10 @@ class TurnService:
         retry_of: str | None,
         retry_mode: str = "expression",
         recompile_acc: bool = False,
+        *,
+        exclude_action_ids: list[str] | None = None,
+        decision_seed: int | None = None,
+        decision_temperature: float | None = None,
     ) -> None:
         calls = 0
         mark = monotonic()
@@ -577,6 +697,7 @@ class TurnService:
         code = "internal_error"
         try:
             async with asyncio.timeout(self.deadline):
+                ephemeral_thoughts = self._private_thoughts.pop(gen_id, [])
                 session_snap = self.store.session(session_id)
                 active_branch_id = session_snap["branch_id"]
                 active_acc = session_snap["state"].get("acc")
@@ -635,9 +756,27 @@ class TurnService:
                         base, effective_segments, branch_id=active_branch_id
                     )
                     report("decision")
-                    new_state, expression = plan_turn(
-                        projected, cognitive_context, old_plan["proposal"]
+                    excludes = list(exclude_action_ids or [])
+                    if not excludes:
+                        excludes = [
+                            f"{st['speaker_id']}:{st['intent']}"
+                            for st in (old_plan.get("expression") or {}).get("steps") or []
+                        ]
+                    eff_seed = (
+                        decision_seed
+                        if decision_seed is not None
+                        else int(hashlib.sha256(gen_id.encode()).hexdigest()[:8], 16)
                     )
+                    new_state, expression = plan_turn(
+                        projected,
+                        cognitive_context,
+                        old_plan["proposal"],
+                        exclude_action_ids=excludes,
+                        decision_seed=eff_seed,
+                        decision_temperature=decision_temperature,
+                    )
+                    if expression.get("decision_meta"):
+                        metrics["decision"] = expression["decision_meta"]
                     plan = {
                         "state": new_state,
                         "expression": expression,
@@ -687,22 +826,29 @@ class TurnService:
                 if acc_for_expression.get("enabled") and raw_writer_context["steps"]:
                     step_state = plan["state"]
                     step_world = world_for_state(step_state)
+                    max_scan = int(
+                        (acc_for_expression.get("limits") or {}).get(
+                            "max_scan_events", DEFAULT_ACC_LIMITS["max_scan_events"]
+                        )
+                    )
                     auth_exp: dict[str, dict] = {}
                     for st in expression["steps"]:
                         sid_actor = st["speaker_id"]
                         text_bits = []
                         if heard := st.get("heard_speech"):
                             text_bits.append(str(heard.get("text", "")))
-                        text_bits.extend(str(mem) for mem in (st.get("memories") or []))
-                        entities = {
-                            sid_actor,
-                            *(str(f.get("id", "")) for f in (st.get("facts") or [])),
-                        }
+                        text_bits.extend(str(mem) for mem in (st.get("memories") or [])[:max_scan])
+                        entities = (
+                            {sid_actor}
+                            | set((step_state.get("knowledge") or {}).get(sid_actor, {}).keys())
+                            | {str(f.get("id", "")) for f in (st.get("facts") or [])}
+                        )
                         auth_exp[sid_actor] = {
                             "text": " ".join(text_bits),
                             "entities": entities,
                             "location": step_state["positions"].get(sid_actor, ""),
                             "speaker_id": sid_actor,
+                            "action": st.get("intent"),
                         }
                     compiled_exp = compile_acc_stage(
                         step_world,
@@ -752,7 +898,13 @@ class TurnService:
                 else:
                     report("validation")
                     written = ExpressionOutput(messages=[])
-                batch = render_batch(expression, written)
+                batch = render_batch(
+                    expression,
+                    written,
+                    world=world_for_state(plan["state"]),
+                    state=plan["state"],
+                    private_thoughts=ephemeral_thoughts,
+                )
                 committed_state = deepcopy(plan["state"])
                 if retry_of is not None and recompile_acc:
                     committed_state["acc"] = deepcopy(acc_for_expression)
@@ -783,6 +935,25 @@ class TurnService:
                 )
                 elapsed_seconds = max(0, int(committed_state.get("clock_seconds", 0)) - base_clock)
                 world = world_for_state(committed_state)
+                ensure_simulation_state(world, committed_state)
+                for step in expression["steps"]:
+                    sid = step["step_id"]
+                    if text_spoken := npc_texts.get(sid):
+                        propagate_npc_beliefs(
+                            world,
+                            committed_state,
+                            speaker_id=step["speaker_id"],
+                            audience_ids=list(step.get("audience_ids") or []),
+                            step_id=sid,
+                            text=text_spoken,
+                        )
+                recalled_ids = [
+                    mid
+                    for mids in (expression.get("memory_ids") or {}).values()
+                    for mid in mids
+                    if isinstance(mid, str) and not mid.startswith("mem_sum_")
+                ]
+                reinforce_memories(committed_state, recalled_ids)
                 record_turn_memories(
                     world,
                     committed_state,
@@ -790,9 +961,32 @@ class TurnService:
                     npc_steps=expression["steps"],
                     npc_texts=npc_texts,
                 )
+                apply_emotion_decay(world, committed_state, elapsed_seconds)
+                advance_needs(committed_state, elapsed_seconds)
                 apply_memory_decay(committed_state, elapsed_seconds)
                 compress_old_memories(committed_state)
-                self.store.finish(session_id, gen_id, committed_state, batch)
+                commit_events = list(expression.get("commit_events") or [])
+                for step in expression["steps"]:
+                    sid = step["step_id"]
+                    speaker_id = step["speaker_id"]
+                    commit_events.append(
+                        {
+                            "id": sid,
+                            "turn": committed_state["turn"],
+                            "world_clock": committed_state["clock_seconds"],
+                            "actor_id": speaker_id,
+                            "kind": "npc_say",
+                            "location": committed_state["positions"].get(speaker_id, ""),
+                            "payload": {
+                                "intent": step.get("intent"),
+                                "target_id": (step.get("pronouns") or {}).get("target_id", "user"),
+                            },
+                            "witnesses": list(
+                                dict.fromkeys([speaker_id, *(step.get("audience_ids") or [])])
+                            ),
+                        }
+                    )
+                self.store.finish(session_id, gen_id, committed_state, batch, events=commit_events)
                 return
         except asyncio.CancelledError:
             code = "cancelled" if gen_id in self._cancelled_gens else "interrupted"
@@ -812,6 +1006,8 @@ class TurnService:
         except Exception as exc:  # noqa: BLE001 - redact exception content at the generation boundary
             # Avoid logging exception messages that may contain provider payloads.
             log.error("Generation %s stopped at %s (%s)", gen_id, stage, type(exc).__name__)
+        finally:
+            self._private_thoughts.pop(gen_id, None)
         try:
             report(stage)
         except Exception as exc:  # noqa: BLE001 - failure must still release the generation claim
