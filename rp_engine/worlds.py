@@ -35,6 +35,11 @@ def custom_worlds_dir() -> Path:
     return Path(configured) if configured else Path(".runtime/custom_worlds")
 
 
+def published_worlds_dir() -> Path:
+    configured = os.environ.get("RP_PUBLISHED_WORLDS_DIR", "").strip()
+    return Path(configured) if configured else Path(".runtime/published_worlds")
+
+
 @cache
 def _load_json(path_str: str) -> dict:
     raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
@@ -341,7 +346,237 @@ def delete_custom_world(world_id: str) -> None:
 
 
 def export_world_pack(world_id: str) -> dict[str, Any]:
-    return deepcopy(load_world(world_id))
+    world = deepcopy(load_world(world_id))
+    from .assets import list_assets
+
+    asset_refs = [
+        {"id": a["id"], "type": a["type"], "entity_id": a["entity_id"], "uri": a["uri"]}
+        for a in list_assets(world_id=world_id)
+    ]
+    world["package_manifest"] = {
+        "schema_version": 1,
+        "format": "rp-engine-world-package-v1",
+        "id": str(world.get("id") or world_id),
+        "name": str(world.get("name") or world_id),
+        "version": "1.0.0",
+        "tags": [str(world.get("default_genre") or "slice_of_life"), "vi-VN"],
+        "plugins_recommended": list(world.get("recommended_plugins") or []),
+        "asset_refs": asset_refs,
+    }
+    return world
+
+
+def _starter_templates() -> list[dict[str, Any]]:
+    house = deepcopy(load_world("house"))
+    cafe = deepcopy(load_world("cafe_rain"))
+    lantern_rpg = {
+        "id": "lantern_inn_rpg",
+        "name": "Quán trọ Đèn Lồng (RPG)",
+        "default_genre": "fantasy",
+        "recommended_plugins": [
+            "progression",
+            "skills",
+            "quests",
+            "achievements",
+            "economy",
+            "crafting",
+            "factions",
+        ],
+        "locations": {
+            "hall": {"name": "Đại sảnh quán trọ"},
+            "courtyard": {"name": "Sân sau giếng cổ"},
+            "archive": {"name": "Gác xép bản đồ"},
+        },
+        "edges": [
+            {"ends": ["hall", "courtyard"]},
+            {"ends": ["hall", "archive"], "door_id": "archive_door"},
+        ],
+        "doors": {"archive_door": {"name": "Cửa gác xép"}},
+        "scenarios": {
+            "evening_arrival": {
+                "label": "Đêm trăng ở quán trọ",
+                "doors": {"archive_door": "closed"},
+            }
+        },
+        "items": {
+            "lantern_oil": {"name": "Bình dầu đèn cổ", "location": "courtyard"},
+            "guild_seal": {"name": "Ấn tín hội lữ hành", "location": "archive"},
+        },
+        "positions": {"user": "hall", "linh_chi": "hall", "bao": "courtyard"},
+        "actors": {
+            "linh_chi": {
+                "name": "Linh Chi",
+                "voice": "Nhanh nhẹn, hiểu chuyện lữ hành và luôn giữ sổ ghi chép.",
+                "pronouns": {"user": ["muội", "huynh"], "default": ["tôi", "bạn"]},
+                "personality": {
+                    "autonomy": 0.70,
+                    "agreeableness": 0.75,
+                    "empathy": 0.80,
+                    "curiosity": 0.85,
+                    "patience": 0.70,
+                    "talkativeness": 0.80,
+                    "emotional_regulation": 0.75,
+                },
+                "boundaries": ["Không cho người lạ vào gác xép nếu chưa tin cậy"],
+            },
+            "bao": {
+                "name": "Bảo",
+                "voice": "Ít nói, cẩn trọng và chuyên rèn phụ kiện đồng.",
+                "pronouns": {"user": ["tôi", "cậu"], "default": ["tôi", "bạn"]},
+                "personality": {
+                    "autonomy": 0.85,
+                    "agreeableness": 0.45,
+                    "empathy": 0.50,
+                    "curiosity": 0.40,
+                    "patience": 0.90,
+                    "talkativeness": 0.35,
+                    "emotional_regulation": 0.85,
+                },
+                "boundaries": ["Không tiết lộ đơn đặt hàng của khách hội"],
+            },
+        },
+        "relationships": {
+            "linh_chi": {"anger": 0.05, "trust": 0.70, "concern": 0.25, "curiosity": 0.80},
+            "bao": {"anger": 0.10, "trust": 0.55, "concern": 0.15, "curiosity": 0.40},
+        },
+    }
+    return [
+        {
+            "package_id": "house_slice_of_life",
+            "title": "Ngôi nhà chung · Đời thường mẫu",
+            "author": "RP Engine Core",
+            "description": "Thế giới 3 nhân vật Alice/Bella/Celine chuẩn cân bằng cảm xúc & ACL.",
+            "tags": ["slice_of_life", "group-chat"],
+            "plugins_recommended": [],
+            "world": {
+                **house,
+                "id": "house_template",
+                "name": "Ngôi nhà chung (Bản sao)",
+            },
+        },
+        {
+            "package_id": "cafe_mystery",
+            "title": "Quán cà phê Mưa · Bí ẩn",
+            "author": "RP Engine Core",
+            "description": "Bối cảnh tin đồn sang quán và chìa khóa kho bí mật.",
+            "tags": ["mystery", "drama"],
+            "plugins_recommended": ["quests", "achievements"],
+            "world": {
+                **cafe,
+                "id": "cafe_template",
+                "name": "Quán cà phê Mưa (Bản sao)",
+            },
+        },
+        {
+            "package_id": "lantern_inn_rpg",
+            "title": "Quán trọ Đèn Lồng · Phiêu lưu RPG",
+            "author": "RP Engine Core",
+            "description": "Mẫu thế giới phiêu lưu tích hợp Quest, Skill Tree, Chế tác & Danh tiếng.",
+            "tags": ["fantasy", "rpg", "plugins"],
+            "plugins_recommended": lantern_rpg["recommended_plugins"],
+            "world": lantern_rpg,
+        },
+    ]
+
+
+def publish_world_package(
+    world_id: str,
+    *,
+    author: str = "Tác giả nội bộ",
+    description: str = "",
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """Publish a sanitized static world package without private session/memory/credential data."""
+    if not _WORLD_ID_RE.fullmatch(world_id):
+        raise ValueError("unknown_world")
+    pkg = export_world_pack(world_id)
+    for forbidden_key in ("sessions", "memories", "api_keys", "debug", "acc_runtime"):
+        pkg.pop(forbidden_key, None)
+    manifest = dict(pkg.get("package_manifest") or {})
+    if tags:
+        manifest["tags"] = [str(t).strip() for t in tags if str(t).strip()][:8]
+    entry = {
+        "package_id": f"pub_{world_id}",
+        "title": str(pkg.get("name") or world_id),
+        "author": str(author or "Tác giả nội bộ").strip()[:80],
+        "description": str(description or f"Gói thế giới {pkg.get('name', world_id)}").strip()[
+            :280
+        ],
+        "tags": manifest.get("tags") or [],
+        "plugins_recommended": manifest.get("plugins_recommended") or [],
+        "published": True,
+        "world": pkg,
+    }
+    pdir = published_worlds_dir()
+    pdir.mkdir(parents=True, exist_ok=True)
+    target = pdir / f"{entry['package_id']}.package.json"
+    target.write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {k: v for k, v in entry.items() if k != "world"}
+
+
+def list_community_worlds() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for tpl in _starter_templates():
+        w = tpl["world"]
+        items.append(
+            {
+                "package_id": tpl["package_id"],
+                "title": tpl["title"],
+                "author": tpl["author"],
+                "description": tpl["description"],
+                "tags": tpl["tags"],
+                "plugins_recommended": tpl["plugins_recommended"],
+                "published": False,
+                "actor_count": len(w.get("actors") or {}),
+                "location_count": len(w.get("locations") or {}),
+            }
+        )
+    pdir = published_worlds_dir()
+    if pdir.is_dir():
+        for file in sorted(pdir.glob("*.package.json")):
+            try:
+                raw = json.loads(file.read_text(encoding="utf-8"))
+                w = raw.get("world") or {}
+                items.append(
+                    {
+                        "package_id": str(raw["package_id"]),
+                        "title": str(raw.get("title") or raw["package_id"]),
+                        "author": str(raw.get("author") or "Tác giả nội bộ"),
+                        "description": str(raw.get("description") or ""),
+                        "tags": list(raw.get("tags") or []),
+                        "plugins_recommended": list(raw.get("plugins_recommended") or []),
+                        "published": True,
+                        "actor_count": len(w.get("actors") or {}),
+                        "location_count": len(w.get("locations") or {}),
+                    }
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+    return items
+
+
+def install_community_world(package_id: str, *, custom_id: str | None = None) -> dict[str, Any]:
+    pkg_world: dict[str, Any] | None = None
+    for tpl in _starter_templates():
+        if tpl["package_id"] == package_id:
+            pkg_world = deepcopy(tpl["world"])
+            break
+    if pkg_world is None:
+        pfile = published_worlds_dir() / f"{package_id}.package.json"
+        if pfile.is_file():
+            raw = json.loads(pfile.read_text(encoding="utf-8"))
+            pkg_world = deepcopy(raw.get("world") or {})
+    if pkg_world is None:
+        raise ValueError("unknown_world")
+
+    target_id = _slugify(
+        str(custom_id or pkg_world.get("id") or package_id),
+        f"pkg_{_slugify(package_id, 'world')}",
+    )
+    if target_id in _BUILTIN_WORLDS:
+        target_id = f"{target_id}_custom"
+    pkg_world["id"] = target_id
+    return save_custom_world(pkg_world)
 
 
 def _normalize_genre(value: object) -> str:

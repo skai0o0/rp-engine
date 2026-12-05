@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from os import PathLike, fspath
 from threading import Lock
@@ -781,6 +781,26 @@ class Store:
             db.execute(
                 "UPDATE sessions SET active_branch_id = ? WHERE id = ?",
                 (target_branch_id, session_id),
+            )
+            return self._session_view(db, session_id)
+
+    def update_state_fields(
+        self,
+        session_id: str,
+        expected_branch_id: str,
+        expected_version: int,
+        updater: Callable[[dict], dict],
+    ) -> dict:
+        """Apply an engine-validated state mutation atomically at head without calling LLMs."""
+        with self._transaction(write=True) as db:
+            self._check_head(self._head(db, session_id), expected_branch_id, expected_version)
+            self._require_idle(db, session_id)
+            snap = self._snapshot(db, expected_branch_id, expected_version)
+            state = json.loads(snap["state"])
+            next_state = updater(state)
+            db.execute(
+                "UPDATE snapshots SET state = ? WHERE branch_id = ? AND version = ?",
+                (_json(next_state), expected_branch_id, expected_version),
             )
             return self._session_view(db, session_id)
 

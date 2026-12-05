@@ -175,6 +175,51 @@ class SwitchRequest(Contract):
     expected_state_version: int = Field(ge=0)
 
 
+class AssetCreateRequest(Contract):
+    id: Key
+    type: Literal[
+        "world_cover",
+        "character_portrait",
+        "location_background",
+        "item_icon",
+        "achievement_icon",
+        "chapter_cover",
+        "memory_cg",
+    ]
+    entity_id: Key
+    world_id: Key | None = None
+    expression: str = Field(default="neutral", max_length=40)
+    outfit: str = Field(default="default", max_length=40)
+    time_of_day: str | None = Field(default=None, max_length=24)
+    url: str | None = Field(default=None, max_length=512)
+    data_base64: str | None = Field(default=None, max_length=500_000)
+    mime_type: str | None = Field(default=None, max_length=40)
+
+
+class PluginsUpdateRequest(Contract):
+    enabled: bool
+    modules: dict[str, bool] = Field(default_factory=dict)
+    expected_branch_id: Key
+    expected_state_version: int = Field(ge=0)
+
+
+class PluginActionRequest(Contract):
+    action: Literal["unlock_skill", "craft_item", "equip_item"]
+    target_id: Key
+    expected_branch_id: Key
+    expected_state_version: int = Field(ge=0)
+
+
+class WorldPublishRequest(Contract):
+    author: str = Field(default="Tác giả nội bộ", max_length=80)
+    description: str = Field(default="", max_length=280)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+
+
+class CommunityInstallRequest(Contract):
+    custom_id: Key | None = None
+
+
 class ActionScores(Contract):
     goal_alignment: float = Field(default=0.5, ge=0.0, le=1.0)
     emotional_alignment: float = Field(default=0.5, ge=0.0, le=1.0)

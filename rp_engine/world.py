@@ -37,6 +37,7 @@ from .living import (
     update_goals,
 )
 from .memory import recent_witnessed_dialogue, retrieve_memories
+from .plugins import default_plugins_config
 from .questions import build_pre_retrieval_queries
 from .simulation import ensure_simulation_state
 from .worlds import load_world, resolve_world_for_scenario, scenario_doors, world_for_state
@@ -89,6 +90,7 @@ def initial_state(
         "scenario": scenario,
         "genre": genre or str(world.get("default_genre") or "slice_of_life"),
         "acc": default_acc_config(),
+        "plugins": default_plugins_config(),
         "acc_runtime": {"counters": {}},
         "turn": 0,
         "clock_seconds": world["clock_seconds"],

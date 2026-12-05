@@ -13,6 +13,8 @@ import {
   ListOrdered,
   LockKeyhole,
   MessageCircle,
+  Mic,
+  MicOff,
   PackageMinus,
   PackagePlus,
   Plus,
@@ -109,6 +111,9 @@ export function Composer({
   const [sample, setSample] = useState("");
   const [freeText, setFreeText] = useState("");
   const [freeTarget, setFreeTarget] = useState("");
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const targetField = useRef<HTMLSelectElement>(null);
   const manualField = useRef<HTMLInputElement>(null);
@@ -126,6 +131,81 @@ export function Composer({
   useEffect(() => {
     if (clearFreeSignal > 0) setFreeText("");
   }, [clearFreeSignal]);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      SpeechRecognition?: unknown;
+      webkitSpeechRecognition?: unknown;
+    };
+    setSpeechSupported(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
+    return () => {
+      try {
+        recognitionRef.current?.abort();
+      } catch {
+        /* Ignore speech recognition cleanup failures. */
+      }
+      recognitionRef.current = null;
+    };
+  }, []);
+
+  function toggleVoiceInput() {
+    if (!speechSupported || disabled) return;
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        /* Ignore stop failures. */
+      }
+      setListening(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        continuous: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        continuous: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+    };
+    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Ctor) return;
+    try {
+      const rec = new Ctor();
+      rec.lang = "vi-VN";
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.onresult = (ev) => {
+        const lastIdx = ev.results.length - 1;
+        const transcript = lastIdx >= 0 ? ev.results[lastIdx]?.[0]?.transcript?.trim() : "";
+        if (transcript) {
+          setFreeText((prev) => (prev.trim() ? `${prev.trim()} "${transcript}"` : `"${transcript}"`));
+        }
+      };
+      rec.onerror = () => setListening(false);
+      rec.onend = () => setListening(false);
+      recognitionRef.current = rec;
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+    }
+  }
 
   function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -613,7 +693,23 @@ export function Composer({
             )}
           </div>
           <div className="composer-footer">
-            <span className="helper">{freeText.length}/1600 ký tự</span>
+            <div className="session-actions">
+              <span className="helper">{freeText.length}/1600 ký tự</span>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={disabled || !speechSupported}
+                title={
+                  speechSupported
+                    ? "Nhập lời nói bằng micro (STT trình duyệt)"
+                    : "Trình duyệt chưa hỗ trợ nhận diện giọng nói"
+                }
+                onClick={toggleVoiceInput}
+              >
+                {listening ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
+                {listening ? "Dừng ghi âm" : "Nhập bằng giọng nói"}
+              </button>
+            </div>
             <button
               type="submit"
               className="button primary send-button"

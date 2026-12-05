@@ -11,6 +11,9 @@ import {
   type AccMode,
   type AccPreview,
   type AccPreset,
+  type AssetCreatePayload,
+  type AssetRecord,
+  type CommunityWorldPackage,
   type Generation,
   type InspectorData,
   type KnowledgeStatus,
@@ -30,6 +33,7 @@ import {
   type WorldInfo,
 } from "../lib/api";
 import { scenarios } from "../lib/copy";
+import { CinematicStage } from "./cinematic-stage";
 import { Composer, type QueueItem } from "./composer";
 import { CreatorStudioDialog } from "./creator-studio";
 import { Inspector, Timeline } from "./panels";
@@ -87,10 +91,14 @@ export function Workbench() {
   const [presentationMode, setPresentationMode] = useState<PresentationMode>("adventure");
   const [focusReading, setFocusReading] = useState(false);
   const [showHud, setShowHud] = useState(true);
+  const [showCinematicStage, setShowCinematicStage] = useState(false);
+  const [presentationRev, setPresentationRev] = useState(0);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   const [presentation, setPresentation] = useState<PresentationView | null>(null);
   const [modelProfiles, setModelProfiles] = useState<ModelProfiles | null>(null);
+  const [assets, setAssets] = useState<AssetRecord[]>([]);
+  const [communityWorlds, setCommunityWorlds] = useState<CommunityWorldPackage[]>([]);
   const [sessionsList, setSessionsList] = useState<SessionSummary[]>([]);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [watch, setWatch] = useState<Watch | null>(null);
@@ -336,6 +344,7 @@ export function Workbench() {
     session?.acc?.profile_version,
     session?.last_generation?.id,
     inspectorScope,
+    presentationRev,
   ]);
 
   const scenarioOptions = worlds.flatMap((w) =>
@@ -541,6 +550,66 @@ export function Workbench() {
   async function removeCustomWorld(worldId: string) {
     await api.deleteWorld(worldId);
     await refreshWorldsList();
+  }
+  async function refreshAssetsList() {
+    const res = await api.assets();
+    setAssets(res.assets);
+  }
+  async function refreshCommunityList() {
+    const res = await api.communityWorlds();
+    setCommunityWorlds(res.packages);
+  }
+  async function createCustomAsset(payload: AssetCreatePayload) {
+    await api.createAsset(payload);
+    await refreshAssetsList();
+    setPresentationRev((n) => n + 1);
+  }
+  async function removeCustomAsset(assetId: string) {
+    await api.deleteAsset(assetId);
+    await refreshAssetsList();
+    setPresentationRev((n) => n + 1);
+  }
+  async function publishCustomWorld(
+    worldId: string,
+    body: { author: string; description: string; tags: string[] }
+  ) {
+    await api.publishWorld(worldId, body);
+    await refreshCommunityList();
+  }
+  async function installCommunityPackage(packageId: string, customId?: string) {
+    await api.installCommunityWorld(packageId, customId);
+    await Promise.all([refreshWorldsList(), refreshCommunityList()]);
+  }
+  function updatePlugins(enabled: boolean, modules: Record<string, boolean>) {
+    if (!session || writesLocked) return;
+    const current = session;
+    run("Đang cập nhật Plugin Phiêu lưu…", async () => {
+      const fresh = await api.updatePlugins(current.id, {
+        enabled,
+        modules,
+        expected_branch_id: current.branch_id,
+        expected_state_version: current.version,
+      });
+      apply(fresh);
+      setPresentationRev((n) => n + 1);
+    });
+  }
+  function runPluginAction(action: "unlock_skill" | "craft_item" | "equip_item", targetId: string) {
+    if (!session || writesLocked) return;
+    const current = session;
+    run("Đang thực hiện thao tác RPG…", async () => {
+      const fresh = await api.pluginAction(current.id, {
+        action,
+        target_id: targetId,
+        expected_branch_id: current.branch_id,
+        expected_state_version: current.version,
+      });
+      apply(fresh);
+      setPresentationRev((n) => n + 1);
+    });
+  }
+  async function fetchReplay(sessionIdValue: string, scopeValue: VisibilityScope) {
+    return api.replay(sessionIdValue, scopeValue);
   }
   function selectCustomWorld(worldId: string, scenarioId: string) {
     if (writesLocked) return;
@@ -760,6 +829,14 @@ export function Workbench() {
             >
               HUD Mục tiêu
             </button>
+            <button
+              type="button"
+              className={`tab-pill${showCinematicStage ? " active" : ""}`}
+              aria-pressed={showCinematicStage}
+              onClick={() => setShowCinematicStage((prev) => !prev)}
+            >
+              Sân khấu VN
+            </button>
             {presentationMode === "story" && (
               <button
                 type="button"
@@ -783,10 +860,11 @@ export function Workbench() {
               className="tab-pill"
               onClick={() => {
                 setStudioOpen(true);
-                void api
-                  .modelProfiles()
-                  .then(setModelProfiles)
-                  .catch(() => {});
+                void Promise.allSettled([
+                  api.modelProfiles().then(setModelProfiles),
+                  api.assets().then((r) => setAssets(r.assets)),
+                  api.communityWorlds().then((r) => setCommunityWorlds(r.packages)),
+                ]);
               }}
             >
               <Sparkles size={13} aria-hidden="true" /> Creator Studio
@@ -906,6 +984,17 @@ export function Workbench() {
         </nav>
         <div className="work-grid">
           <div className="story-column">
+            {showCinematicStage && session && presentation?.cinematic && (
+              <CinematicStage
+                session={session}
+                cinematic={presentation.cinematic}
+                chapter={presentation.chapter}
+                scope={inspectorScope}
+                ttsEnabled={ttsEnabled}
+                onToggleTts={() => setTtsEnabled((prev) => !prev)}
+                onFetchReplay={fetchReplay}
+              />
+            )}
             <Timeline
               session={session}
               presentationMode={presentationMode}
@@ -961,6 +1050,8 @@ export function Workbench() {
             onExportSession={exportCurrentSession}
             onImportSession={importSavedSession}
             onMapNavigate={handleMapNavigate}
+            onUpdatePlugins={updatePlugins}
+            onPluginAction={runPluginAction}
           />
         </div>
         <footer className="workspace-footer">
@@ -972,7 +1063,14 @@ export function Workbench() {
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
         worlds={worlds}
+        activeWorldId={session?.world_id ?? presentation?.world_id ?? "house"}
         modelProfiles={modelProfiles}
+        assets={assets}
+        onCreateAsset={createCustomAsset}
+        onDeleteAsset={removeCustomAsset}
+        communityWorlds={communityWorlds}
+        onPublishWorld={publishCustomWorld}
+        onInstallCommunityWorld={installCommunityPackage}
         onCreateWorld={createCustomWorld}
         onExportWorld={(id) => api.exportWorld(id)}
         onImportWorld={importCustomWorld}

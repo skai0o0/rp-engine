@@ -41,6 +41,7 @@ import type {
   VisibilityScope,
 } from "../lib/api";
 import { scenarios, stageCopy, stageIndex, stages } from "../lib/copy";
+import { GameplayPluginsPanel } from "./gameplay-panel";
 import {
   CharacterPortrait,
   LocationMapPanel,
@@ -567,6 +568,8 @@ export function Inspector({
   onExportSession,
   onImportSession,
   onMapNavigate,
+  onUpdatePlugins,
+  onPluginAction,
 }: {
   session: Session | null;
   presentation: PresentationView | null;
@@ -595,6 +598,8 @@ export function Inspector({
   onExportSession: (id: string) => Promise<Record<string, unknown> | null>;
   onImportSession: (payload: Record<string, unknown>) => Promise<void>;
   onMapNavigate: (destinationId: string, doorId: string | null, doorState: string | null) => void;
+  onUpdatePlugins: (enabled: boolean, modules: Record<string, boolean>) => void;
+  onPluginAction: (action: "unlock_skill" | "craft_item" | "equip_item", targetId: string) => void;
 }) {
   const [tab, setTab] = useState<"characters" | "decision" | "acc">("characters");
   const [selectedSessionId, setSelectedSessionId] = useState("");
@@ -995,6 +1000,12 @@ export function Inspector({
 
       <LocationMapPanel presentation={presentation} locked={locked} onNavigate={onMapNavigate} />
       <RelationshipAndJournalPanel presentation={presentation} showHud={showHud} />
+      <GameplayPluginsPanel
+        plugins={presentation?.plugins ?? null}
+        locked={locked}
+        onUpdatePlugins={onUpdatePlugins}
+        onPluginAction={onPluginAction}
+      />
 
       <section className="panel" aria-labelledby="diagnostics-title">
         <header className="panel-header">

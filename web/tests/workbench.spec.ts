@@ -387,3 +387,102 @@ test("wave 2 story focus reading, clickable map svg, visual rel graph, swipe, ed
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
 });
+
+
+test("wave 4 release b: adventure plugins, cinematic stage, read-only replay, asset studio and community worlds", async ({ page }) => {
+  await open(page, "golden");
+
+  // 1. Adventure Plugins (Phase 06): opt-in, Skill Tree, Crafting, Equipment & Quest progression.
+  const pluginPanel = page.getByRole("region", { name: "Plugin Phiêu lưu (RPG)" });
+  await expect(pluginPanel).toContainText("Tắt · Tùy chọn");
+  await pluginPanel.getByRole("button", { name: "Bật Plugin RPG" }).click();
+  await expect(pluginPanel).toContainText("Đang bật");
+  await expect(pluginPanel).toContainText("Cấp 1");
+
+  await pluginPanel.getByRole("button", { name: "Mở khóa Quan sát tinh tường" }).click();
+  await expect(pluginPanel.locator(".skill-card").first()).toContainText("Đã mở");
+
+  await pluginPanel.getByRole("tab", { name: "Chế tác & Phe phái" }).click();
+  await pluginPanel.getByRole("button", { name: "Chế tác Trà thảo mộc ấm" }).click();
+  await expect(pluginPanel.getByRole("button", { name: "Trang bị Trà thảo mộc ấm" })).toBeVisible();
+  await pluginPanel.getByRole("button", { name: "Trang bị Trà thảo mộc ấm" }).click();
+  await expect(pluginPanel.getByRole("button", { name: "Đang trang bị Trà thảo mộc ấm" })).toBeDisabled();
+
+  await sample(page, 0);
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await expect(metrics(page).getByText("v1", { exact: true })).toBeVisible();
+
+  await pluginPanel.getByRole("tab", { name: "Nhiệm vụ & Thành tựu" }).click();
+  await expect(pluginPanel).toContainText("Hoàn thành");
+
+  // 2. Cinematic Stage, Audio toggle & Read-Only Replay (Phase 07).
+  await page.getByRole("button", { name: "Sân khấu VN", exact: true }).click();
+  const stagePanel = page.getByRole("region", { name: "Phòng khách" });
+  await expect(stagePanel).toBeVisible();
+  const stageCast = stagePanel.getByRole("list", { name: "Nhân vật trên sân khấu" });
+  await expect(stageCast).toContainText("Alice");
+  await expect(stageCast).not.toContainText("Bella");
+  await expect(stageCast).not.toContainText("Celine");
+
+  const ambientBtn = stagePanel.getByRole("button", { name: "Âm nền" });
+  await ambientBtn.click();
+  await expect(ambientBtn).toHaveAttribute("aria-pressed", "true");
+  await ambientBtn.click();
+  await expect(ambientBtn).toHaveAttribute("aria-pressed", "false");
+
+  await stagePanel.getByRole("button", { name: "Phát lại phân cảnh" }).click();
+  const replayDialog = page.locator("dialog.replay-dialog");
+  await expect(replayDialog).toBeVisible();
+  await expect(replayDialog).toContainText("Chỉ đọc");
+  await expect(replayDialog).toContainText("Khung 1/");
+  await replayDialog.getByRole("button", { name: "Khung tiếp" }).click();
+  await expect(replayDialog).toContainText("Khung 2/");
+  await replayDialog.getByRole("button", { name: "Đóng phát lại" }).click();
+  await expect(replayDialog).toBeHidden();
+  await expect(metrics(page).getByText("v1", { exact: true })).toBeVisible();
+
+  // 3. Asset Studio Upload/Serve/Delete & Community World Install/Publish (Phase 05 & 08).
+  await page.getByRole("button", { name: "Creator Studio" }).click();
+  const studio = page.locator("dialog.studio-dialog");
+  await studio.getByRole("tab", { name: "Kho tài nguyên" }).click();
+  await studio.getByLabel("Mã tài nguyên (ID)").fill("e2e_alice_svg");
+  await studio.getByLabel("Mã đối tượng (Entity ID)").fill("alice");
+  await studio.getByLabel("Biểu cảm công khai").selectOption("warm");
+  await studio.locator("#studio-asset-file").setInputFiles({
+    name: "alice.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="#f0c575"/></svg>',
+      "utf-8"
+    ),
+  });
+  await studio.getByRole("button", { name: "Lưu tài nguyên" }).click();
+  await expect(studio.getByText(/Đã lưu tài nguyên "e2e_alice_svg"/)).toBeVisible();
+
+  const fileRes = await page.request.get("/api/v1/assets/files/e2e_alice_svg");
+  expect(fileRes.status()).toBe(200);
+  expect(fileRes.headers()["content-type"]).toContain("image/svg+xml");
+
+  await studio.getByRole("button", { name: "Xóa tài nguyên e2e_alice_svg" }).click();
+  await expect(studio.getByText(/Đã xóa tài nguyên "e2e_alice_svg"/)).toBeVisible();
+
+  await studio.getByRole("tab", { name: "Cộng đồng & Xuất bản" }).click();
+  await expect(studio.getByText("Quán trọ Đèn Lồng · Phiêu lưu RPG")).toBeVisible();
+  await studio.getByRole("button", { name: "Cài đặt Quán trọ Đèn Lồng · Phiêu lưu RPG" }).click();
+  await expect(studio.getByText(/Đã cài đặt thế giới "Quán trọ Đèn Lồng · Phiêu lưu RPG"/)).toBeVisible();
+
+  await studio.getByRole("button", { name: "Xuất bản gói thế giới" }).click();
+  await expect(studio.getByText(/Đã xuất bản gói thế giới/)).toBeVisible();
+
+  await studio.getByRole("tab", { name: "Tạo thế giới" }).click();
+  await studio.getByRole("button", { name: "Xóa thế giới Quán trọ Đèn Lồng (RPG)" }).click();
+  await studio.getByRole("button", { name: "Đóng" }).click();
+  await expect(studio).toBeHidden();
+
+  // 4. Responsive overflow check.
+  for (const width of [320, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});

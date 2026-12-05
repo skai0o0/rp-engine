@@ -7,8 +7,10 @@ from copy import deepcopy
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from .assets import resolve_cinematic_stage, resolve_time_of_day
 from .decision import relationship_mood
 from .memory import normalize_memory
+from .plugins import gameplay_read_model
 from .world import inventory_view, public_scene, room_items_view
 from .worlds import world_for_state
 
@@ -320,7 +322,62 @@ def build_presentation_view(
         "inventory": inventory_view(world, state),
         "room_items": room_items_view(world, state),
         "suggested_actions": build_suggested_actions(world, state),
+        "cinematic": resolve_cinematic_stage(world, state, data.get("messages") or [], scope=scope),
+        "plugins": gameplay_read_model(world, state),
         "debug": debug_block,
+    }
+
+
+def build_replay_frames(
+    world: dict[str, Any],
+    state: dict[str, Any],
+    messages: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+    *,
+    scope: Literal["player", "author", "debug"] = "player",
+) -> dict[str, Any]:
+    """Read-only Cinematic Replay frames synthesized strictly from committed events & messages."""
+    user_id = str((world.get("player") or {}).get("id") or "user")
+    visible_events = [
+        ev for ev in events if scope != "player" or user_id in (ev.get("witnesses") or [])
+    ]
+    events_by_turn: dict[int, list[dict[str, Any]]] = {}
+    for ev in visible_events:
+        events_by_turn.setdefault(int(ev.get("turn", 0)), []).append(ev)
+
+    frames: list[dict[str, Any]] = []
+    for idx, msg in enumerate(messages, 1):
+        speaker_id = str(msg.get("speaker_id") or "")
+        turn_hint = 0
+        for ev in visible_events:
+            if ev.get("actor_id") == speaker_id:
+                turn_hint = int(ev.get("turn", 0))
+        loc = str(state["positions"].get(user_id, ""))
+        if turn_hint and turn_hint in events_by_turn and events_by_turn[turn_hint]:
+            loc = str(events_by_turn[turn_hint][0].get("location") or loc)
+        clock_sec = (
+            int(events_by_turn[turn_hint][0].get("world_clock", state.get("clock_seconds", 68400)))
+            if turn_hint and events_by_turn.get(turn_hint)
+            else int(state.get("clock_seconds", 68400))
+        )
+        period, lighting = resolve_time_of_day(clock_sec)
+        frames.append(
+            {
+                "frame": idx,
+                "speaker_id": speaker_id,
+                "speaker": str(msg.get("speaker") or speaker_id),
+                "kind": str(msg.get("kind") or "npc"),
+                "text": str(msg.get("text") or ""),
+                "location": cfg_loc_name(world, loc),
+                "time_of_day": period,
+                "lighting": lighting,
+            }
+        )
+    return {
+        "session_title": str(state.get("world_id") or world.get("name") or ""),
+        "scope": scope,
+        "frames": frames,
+        "readonly": True,
     }
 
 

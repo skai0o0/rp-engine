@@ -88,6 +88,169 @@ export type SuggestedAction = {
   label: string;
   segment: Segment;
 };
+export type AssetType =
+  | "world_cover"
+  | "character_portrait"
+  | "location_background"
+  | "item_icon"
+  | "achievement_icon"
+  | "chapter_cover"
+  | "memory_cg";
+export type AssetRecord = {
+  id: string;
+  type: AssetType;
+  world_id: string | null;
+  entity_id: string;
+  expression: string;
+  outfit: string;
+  time_of_day: string | null;
+  visibility_policy: string;
+  version: number;
+  source: string;
+  mime_type: string | null;
+  ext: string | null;
+  uri: string;
+  fallback: string;
+};
+export type AssetCreatePayload = {
+  id: string;
+  type: AssetType;
+  world_id?: string | null;
+  entity_id: string;
+  expression?: string;
+  outfit?: string;
+  time_of_day?: string | null;
+  visibility_policy?: string;
+  url?: string | null;
+  data_base64?: string | null;
+  mime_type?: string | null;
+  fallback?: string | null;
+};
+export type CinematicVoiceProfile = {
+  actor_id: string;
+  lang: string;
+  pitch: number;
+  rate: number;
+  tone: string;
+};
+export type CinematicStageCast = {
+  id: string;
+  name: string;
+  expression: string;
+  outfit: string;
+  portrait_url: string | null;
+  focus: boolean;
+  voice_profile: CinematicVoiceProfile;
+};
+export type MemoryCgItem = {
+  id: string;
+  title: string;
+  turn: number;
+  cg_url: string | null;
+  location: string;
+};
+export type CinematicStageView = {
+  location_id: string;
+  location_name: string;
+  time_of_day: string;
+  lighting: string;
+  background_url: string | null;
+  world_cover_url: string | null;
+  active_speaker_id: string | null;
+  stage_cast: CinematicStageCast[];
+  memory_cgs: MemoryCgItem[];
+};
+export type PluginModuleId =
+  | "progression"
+  | "skills"
+  | "quests"
+  | "achievements"
+  | "economy"
+  | "crafting"
+  | "factions";
+export type SkillDefinition = {
+  id: string;
+  name: string;
+  description: string;
+  cost: number;
+  requires: string[];
+  bonus: string;
+};
+export type CraftingRecipe = {
+  id: string;
+  name: string;
+  description: string;
+  cost_currency: number;
+  required_items: string[];
+  slot: string;
+  effect: string;
+};
+export type AchievementDef = {
+  id: string;
+  name: string;
+  description: string;
+};
+export type GameplayQuest = {
+  id: string;
+  title: string;
+  kind: string;
+  target: string;
+  status: string;
+  reward_xp: number;
+  reward_currency: number;
+};
+export type GameplayState = {
+  level: number;
+  xp: number;
+  next_level_xp: number;
+  skill_points: number;
+  unlocked_skills: string[];
+  currency: number;
+  currency_name: string;
+  equipment: Record<string, string | null>;
+  crafted_items: string[];
+  achievements: AchievementDef[];
+  quests: GameplayQuest[];
+  factions: Record<string, { name: string; reputation: number }>;
+};
+export type GameplayPluginsView = {
+  enabled: boolean;
+  modules: Record<PluginModuleId, boolean>;
+  exploration: { discovered: number; total: number; percent: number };
+  state: GameplayState;
+  catalogs: {
+    skills: SkillDefinition[];
+    recipes: CraftingRecipe[];
+    achievements: AchievementDef[];
+  };
+};
+export type ReplayFrame = {
+  frame: number;
+  speaker_id: string;
+  speaker: string;
+  kind: string;
+  text: string;
+  location: string;
+  time_of_day: string;
+  lighting: string;
+};
+export type ReplayResponse = {
+  session_title: string;
+  scope: VisibilityScope;
+  frames: ReplayFrame[];
+  readonly: boolean;
+};
+export type CommunityWorldPackage = {
+  package_id: string;
+  title: string;
+  author: string;
+  description: string;
+  tags: string[];
+  plugins_recommended: string[];
+  published: boolean;
+  actor_count: number;
+  location_count: number;
+};
 export type PresentationView = {
   session_id: string;
   title: string;
@@ -117,6 +280,8 @@ export type PresentationView = {
   inventory: Actor[];
   room_items: Actor[];
   suggested_actions: SuggestedAction[];
+  cinematic?: CinematicStageView;
+  plugins?: GameplayPluginsView;
   debug: Record<string, unknown> | null;
 };
 export type ModelProfiles = {
@@ -394,6 +559,20 @@ const safeErrors: Record<string, string> = {
   builtin_world_protected: "Không thể chỉnh sửa hoặc xóa thế giới tích hợp sẵn.",
   invalid_world_pack: "Dữ liệu thế giới hoặc thẻ nhân vật chưa hợp lệ.",
   scope_forbidden: "Quyền hiển thị yêu cầu vượt quá giới hạn máy chủ đang cấu hình.",
+  unsafe_asset: "Tệp hình ảnh không hợp lệ, vượt quá 350 KB hoặc chứa mã nguy hiểm.",
+  invalid_asset_id: "Mã tài nguyên phải dài 2–64 ký tự (chữ, số, _, ., -).",
+  invalid_asset_type: "Loại tài nguyên hình ảnh không hợp lệ.",
+  invalid_entity_id: "Mã đối tượng (entity ID) không hợp lệ.",
+  invalid_asset_source: "Cần cung cấp tệp hình ảnh hợp lệ hoặc URL HTTPS an toàn.",
+  asset_not_found: "Không tìm thấy tài nguyên được yêu cầu.",
+  plugin_disabled: "Plugin phiêu lưu chưa được bật cho phiên hoặc mô-đun này.",
+  insufficient_points: "Chưa đủ điểm kỹ năng để mở khóa kỹ năng này.",
+  prerequisite_missing: "Cần mở khóa kỹ năng điều kiện tiên quyết trước.",
+  insufficient_currency: "Chưa đủ Xu bạc để thực hiện chế tác.",
+  unknown_recipe: "Công thức chế tác không tồn tại.",
+  unknown_skill: "Kỹ năng không tồn tại.",
+  already_unlocked: "Kỹ năng này đã được mở khóa trước đó.",
+  invalid_plugin_action: "Thao tác plugin phiêu lưu không hợp lệ.",
   backend_unavailable: "Không kết nối được với RP Engine. Kiểm tra backend rồi thử lại.",
 };
 
@@ -643,6 +822,56 @@ export const api = {
   ) => requestJson<Session>(`${sessionPath(id)}/acc`, { body }).then(parseSession),
   previewAcc: (id: string, body: { draft_text?: string; view_scope?: "player" | "debug" }) =>
     requestJson<AccPreview>(`${sessionPath(id)}/acc/preview`, { body }),
+  assets: (params?: { world_id?: string; entity_id?: string }, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (params?.world_id) query.set("world_id", params.world_id);
+    if (params?.entity_id) query.set("entity_id", params.entity_id);
+    const qs = query.toString();
+    return requestJson<{ assets: AssetRecord[] }>(`assets${qs ? `?${qs}` : ""}`, { signal });
+  },
+  createAsset: (body: AssetCreatePayload) =>
+    requestJson<{ asset: AssetRecord }>("assets", { body }),
+  deleteAsset: (assetId: string) =>
+    requestJson<{ deleted: boolean; id: string }>(`assets/${encodeURIComponent(assetId)}`, {
+      method: "DELETE",
+    }),
+  updatePlugins: (
+    id: string,
+    body: {
+      enabled: boolean;
+      modules?: Record<string, boolean>;
+      expected_branch_id: string;
+      expected_state_version: number;
+    }
+  ) => requestJson<Session>(`${sessionPath(id)}/plugins`, { body }).then(parseSession),
+  pluginAction: (
+    id: string,
+    body: {
+      action: "unlock_skill" | "craft_item" | "equip_item";
+      target_id: string;
+      expected_branch_id: string;
+      expected_state_version: number;
+    }
+  ) => requestJson<Session>(`${sessionPath(id)}/plugins/action`, { body }).then(parseSession),
+  replay: (id: string, scope: VisibilityScope = "player", signal?: AbortSignal) =>
+    requestJson<ReplayResponse>(`${sessionPath(id)}/replay?scope=${encodeURIComponent(scope)}`, {
+      signal,
+    }),
+  communityWorlds: (signal?: AbortSignal) =>
+    requestJson<{ packages: CommunityWorldPackage[] }>("community/worlds", { signal }),
+  publishWorld: (
+    worldId: string,
+    body: { author?: string; description?: string; tags?: string[] }
+  ) =>
+    requestJson<{ package: Record<string, unknown> }>(
+      `worlds/${encodeURIComponent(worldId)}/publish`,
+      { body }
+    ),
+  installCommunityWorld: (packageId: string, customId?: string) =>
+    requestJson<{ world: Record<string, unknown> }>(
+      `community/worlds/${encodeURIComponent(packageId)}/install`,
+      { body: customId ? { custom_id: customId } : {} }
+    ),
   generation: (id: string, gen: string, signal?: AbortSignal) =>
     requestJson(generationPath(id, gen), { signal }).then(parseGeneration),
   stream: (id: string, gen: string) => `/api/v1/${generationPath(id, gen)}/stream`,

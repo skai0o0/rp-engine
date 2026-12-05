@@ -30,6 +30,7 @@ from .memory import (
     reinforce_memories,
 )
 from .parser import parse_free_text
+from .plugins import advance_gameplay_plugins
 from .providers import ModelResult as Result
 from .providers import ProviderError
 from .simulation import (
@@ -986,6 +987,7 @@ class TurnService:
                             ),
                         }
                     )
+                advance_gameplay_plugins(world, committed_state, commit_events)
                 self.store.finish(session_id, gen_id, committed_state, batch, events=commit_events)
                 return
         except asyncio.CancelledError:

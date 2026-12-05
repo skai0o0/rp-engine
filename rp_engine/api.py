@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .acc import (
@@ -18,12 +18,17 @@ from .acc import (
     normalize_acc_config,
     preview_acc_context,
 )
+from .assets import delete_asset, get_asset_file, list_assets, register_asset
 from .config import load_engine_config, policy_versions_summary
 from .contracts import (
     AccPreviewRequest,
     AccUpdateRequest,
+    AssetCreateRequest,
+    CommunityInstallRequest,
     EditTurnRequest,
     GenreUpdateRequest,
+    PluginActionRequest,
+    PluginsUpdateRequest,
     RetryRequest,
     SessionCreate,
     SessionImportRequest,
@@ -32,10 +37,12 @@ from .contracts import (
     TurnRequest,
     WorldCreateRequest,
     WorldImportRequest,
+    WorldPublishRequest,
 )
 from .knowledge import get_knowledge_status, is_valid_genre
 from .memory import embedding_status
-from .presentation import build_presentation_view
+from .plugins import ensure_gameplay_state, execute_plugin_action, normalize_plugins_config
+from .presentation import build_presentation_view, build_replay_frames
 from .service import (
     Backend,
     MockBackend,
@@ -51,9 +58,13 @@ from .worlds import (
     delete_custom_world,
     export_world_pack,
     import_world_or_card,
+    install_community_world,
+    list_community_worlds,
     list_worlds,
+    publish_world_package,
     resolve_world_for_scenario,
     save_custom_world,
+    world_for_state,
 )
 
 SAFE_JSON = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -139,16 +150,17 @@ def create_app(
                 )
                 if content_type != "application/json":
                     return error_response("json_required", 415)
+                max_bytes = 512_000 if request.url.path == "/api/v1/assets" else 96_000
                 length = request.headers.get("content-length")
                 if length and length.isdecimal():
-                    if int(length) > 96_000:
+                    if int(length) > max_bytes:
                         return error_response("payload_too_large", 413)
                 else:
                     chunks: list[bytes] = []
                     size = 0
                     async for chunk in request.stream():
                         size += len(chunk)
-                        if size > 96_000:
+                        if size > max_bytes:
                             return error_response("payload_too_large", 413)
                         chunks.append(chunk)
                     request._body = b"".join(chunks)
@@ -496,6 +508,115 @@ def create_app(
             view_scope=body.view_scope,
             branch_id=data["branch_id"],
         )
+
+    @app.get(router + "/assets")
+    async def read_assets(world_id: str | None = Query(None), entity_id: str | None = Query(None)):
+        return {"assets": list_assets(world_id=world_id, entity_id=entity_id)}
+
+    @app.post(router + "/assets", status_code=201)
+    async def create_asset(body: AssetCreateRequest):
+        try:
+            saved = register_asset(body.model_dump())
+        except ValueError as exc:
+            return error_response(str(exc), 422)
+        return {"asset": saved}
+
+    @app.get(router + "/assets/files/{asset_id}")
+    async def read_asset_file(asset_id: str):
+        try:
+            data, mime = get_asset_file(asset_id)
+        except (ValueError, FileNotFoundError):
+            return error_response("asset_not_found", 404)
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+            },
+        )
+
+    @app.delete(router + "/assets/{asset_id}")
+    async def remove_asset(asset_id: str):
+        try:
+            delete_asset(asset_id)
+        except (ValueError, FileNotFoundError):
+            return error_response("asset_not_found", 404)
+        return {"deleted": True, "id": asset_id}
+
+    @app.post(router + "/sessions/{session_id}/plugins")
+    async def update_session_plugins(session_id: str, body: PluginsUpdateRequest):
+        store = app.state.service.store
+
+        def updater(state: dict) -> dict:
+            state["plugins"] = normalize_plugins_config(
+                {"enabled": body.enabled, "modules": body.modules}
+            )
+            ensure_gameplay_state(world_for_state(state), state)
+            return state
+
+        return public_session(
+            store.update_state_fields(
+                session_id, body.expected_branch_id, body.expected_state_version, updater
+            )
+        )
+
+    @app.post(router + "/sessions/{session_id}/plugins/action")
+    async def run_session_plugin_action(session_id: str, body: PluginActionRequest):
+        store = app.state.service.store
+        try:
+
+            def updater(state: dict) -> dict:
+                return execute_plugin_action(
+                    world_for_state(state), state, body.action, body.target_id
+                )
+
+            return public_session(
+                store.update_state_fields(
+                    session_id, body.expected_branch_id, body.expected_state_version, updater
+                )
+            )
+        except ValueError as exc:
+            return error_response(str(exc), 422)
+
+    @app.get(router + "/sessions/{session_id}/replay")
+    async def read_session_replay(
+        session_id: str, scope: Literal["player", "author", "debug"] = Query("player")
+    ):
+        if not _scope_allowed(scope):
+            return error_response("scope_forbidden", 403)
+        store = app.state.service.store
+        data = store.session(session_id)
+        state = data["state"]
+        events = store.list_events(session_id, branch_id=data["branch_id"], limit=200)
+        return build_replay_frames(
+            world_for_state(state), state, data["messages"], events, scope=scope
+        )
+
+    @app.get(router + "/community/worlds")
+    async def read_community_worlds():
+        return {"packages": list_community_worlds()}
+
+    @app.post(router + "/worlds/{world_id}/publish", status_code=201)
+    async def publish_world(world_id: str, body: WorldPublishRequest):
+        try:
+            pkg = publish_world_package(
+                world_id, author=body.author, description=body.description, tags=body.tags
+            )
+        except ValueError:
+            return error_response("unknown_world", 404)
+        return {"package": pkg}
+
+    @app.post(router + "/community/worlds/{package_id}/install", status_code=201)
+    async def install_community(package_id: str, body: CommunityInstallRequest):
+        try:
+            saved = install_community_world(package_id, custom_id=body.custom_id)
+        except PermissionError:
+            return error_response("builtin_world_protected", 403)
+        except (ValueError, TypeError):
+            return error_response("invalid_world_pack", 422)
+        return {"world": saved}
 
     return app
 

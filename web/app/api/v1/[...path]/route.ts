@@ -34,10 +34,35 @@ const errors = new Set([
   "unpermitted_fact_leak",
   "private_thought_leak",
   "pronoun_mismatch",
+  "unsafe_asset",
+  "invalid_asset_id",
+  "invalid_asset_type",
+  "invalid_entity_id",
+  "invalid_asset_source",
+  "asset_not_found",
+  "plugin_disabled",
+  "insufficient_points",
+  "prerequisite_missing",
+  "insufficient_currency",
+  "unknown_recipe",
+  "unknown_skill",
+  "already_unlocked",
+  "invalid_plugin_action",
 ]);
+
+const assetIdRe = /^[a-zA-Z0-9_.-]{2,64}$/;
+const assetFilterRe = /^[a-zA-Z0-9_.-]{1,64}$/;
 
 function match(parts: string[], method: string) {
   const [resource, session, area, name, action] = parts;
+  if (resource === "assets") {
+    if (parts.length === 1 && (method === "GET" || method === "POST")) return true;
+    if (parts.length === 2 && method === "DELETE" && assetIdRe.test(session)) return true;
+    if (parts.length === 3 && method === "GET" && session === "files" && assetIdRe.test(area)) {
+      return true;
+    }
+    return false;
+  }
   if (parts.length === 1) {
     if (method === "GET") return resource === "health" || resource === "worlds" || resource === "sessions";
     if (method === "POST") return resource === "sessions" || resource === "worlds";
@@ -55,10 +80,18 @@ function match(parts: string[], method: string) {
   if (parts.length === 2 && method === "GET" && resource === "config" && session === "policies") {
     return true;
   }
+  if (resource === "community") {
+    if (parts.length === 2 && method === "GET" && session === "worlds") return true;
+    if (parts.length === 4 && method === "POST" && session === "worlds" && id.test(area) && name === "install") {
+      return true;
+    }
+    return false;
+  }
   if (resource === "worlds") {
     if (parts.length === 2 && method === "POST" && session === "import") return true;
     if (parts.length === 2 && method === "DELETE" && id.test(session)) return true;
     if (parts.length === 3 && method === "GET" && id.test(session) && area === "export") return true;
+    if (parts.length === 3 && method === "POST" && id.test(session) && area === "publish") return true;
     return false;
   }
   if (resource !== "sessions") return false;
@@ -75,7 +108,8 @@ function match(parts: string[], method: string) {
           area === "export" ||
           area === "acc" ||
           area === "presentation" ||
-          area === "events")) ||
+          area === "events" ||
+          area === "replay")) ||
       (area === "generations" &&
         id.test(name) &&
         (parts.length === 4 || (parts.length === 5 && action === "stream")))
@@ -84,7 +118,8 @@ function match(parts: string[], method: string) {
   if (method === "POST") {
     return (
       (parts.length === 3 &&
-        (area === "turns" || area === "genre" || area === "acc" || area === "rename")) ||
+        (area === "turns" || area === "genre" || area === "acc" || area === "rename" || area === "plugins")) ||
+      (parts.length === 4 && area === "plugins" && name === "action") ||
       (parts.length === 4 && area === "acc" && name === "preview") ||
       (parts.length === 4 && area === "branches" && name === "switch") ||
       (parts.length === 5 &&
@@ -98,6 +133,7 @@ function match(parts: string[], method: string) {
 
 const cache = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 const maxBody = 96_000;
+const maxAssetBody = 512_000;
 function reject(status: number, code: string) {
   return Response.json({ detail: { code } }, { status, headers: cache });
 }
@@ -132,9 +168,9 @@ function sameOrigin(request: NextRequest, expected: string) {
   return origin === null || origin === expected; // Same-origin GETs and CLI requests may omit Origin.
 }
 
-async function boundedBody(request: NextRequest): Promise<string | null> {
+async function boundedBody(request: NextRequest, limit: number = maxBody): Promise<string | null> {
   const length = request.headers.get("content-length");
-  if (length && /^\d+$/.test(length) && Number(length) > maxBody) return null;
+  if (length && /^\d+$/.test(length) && Number(length) > limit) return null;
   if (!request.body) return "";
   const reader = request.body.getReader();
   const decoder = new TextDecoder();
@@ -144,7 +180,7 @@ async function boundedBody(request: NextRequest): Promise<string | null> {
     const { value, done } = await reader.read();
     if (done) return chunks.join("") + decoder.decode();
     size += value.byteLength;
-    if (size > maxBody) {
+    if (size > limit) {
       void reader.cancel().catch(() => {});
       return null;
     }
@@ -159,6 +195,9 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
   const { path } = await context.params;
   if (!match(path, request.method)) return reject(404, "not_found");
   const stream = path.at(-1) === "stream" && path.length === 5;
+  const isAssetUpload = request.method === "POST" && path.length === 1 && path[0] === "assets";
+  const isAssetFile =
+    request.method === "GET" && path.length === 3 && path[0] === "assets" && path[1] === "files";
   try {
     let body: string | undefined;
     if (request.method === "POST") {
@@ -168,7 +207,7 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
       ) {
         return reject(415, "json_required");
       }
-      const decoded = await boundedBody(request);
+      const decoded = await boundedBody(request, isAssetUpload ? maxAssetBody : maxBody);
       if (decoded === null) return reject(413, "payload_too_large");
       body = decoded;
     }
@@ -186,11 +225,21 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
     if (limitParam && /^\d{1,3}$/.test(limitParam)) {
       url.searchParams.set("limit", limitParam);
     }
+    const worldIdParam = request.nextUrl.searchParams.get("world_id");
+    if (worldIdParam && assetFilterRe.test(worldIdParam)) {
+      url.searchParams.set("world_id", worldIdParam);
+    }
+    const entityIdParam = request.nextUrl.searchParams.get("entity_id");
+    if (entityIdParam && assetFilterRe.test(entityIdParam)) {
+      url.searchParams.set("entity_id", entityIdParam);
+    }
     const upstream = await fetch(url, {
       method: request.method,
       headers: stream
         ? { Accept: "text/event-stream" }
-        : { Accept: "application/json", "Content-Type": "application/json" },
+        : isAssetFile
+          ? { Accept: "*/*" }
+          : { Accept: "application/json", "Content-Type": "application/json" },
       body,
       cache: "no-store",
       redirect: "error",
@@ -216,6 +265,27 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-store, no-transform",
           "X-Accel-Buffering": "no",
+        },
+      });
+    }
+    if (isAssetFile) {
+      const normalizedCt = contentType.toLowerCase();
+      if (
+        (!normalizedCt.startsWith("image/png") &&
+          !normalizedCt.startsWith("image/jpeg") &&
+          !normalizedCt.startsWith("image/webp") &&
+          !normalizedCt.startsWith("image/svg+xml")) ||
+        !upstream.body
+      ) {
+        return reject(502, "invalid_response");
+      }
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers: {
+          "Content-Type": contentType,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "sandbox",
         },
       });
     }
