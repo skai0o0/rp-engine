@@ -360,8 +360,14 @@ def test_stage_system_instructions_enforce_exact_contracts():
     assert asyncio.run(provider.express({"steps": []})).payload == _MESSAGE
     cog_sys = _json(requests[0])["messages"][0]["content"]
     assert "options" in cog_sys and "after" in cog_sys and "empty candidates" in cog_sys
+    assert "uncertain" in cog_sys
     exp_sys = _json(requests[1])["system_instruction"]
-    assert "pronouns" in exp_sys and "forbidden_outcomes" in exp_sys and "empty messages" in exp_sys
+    assert (
+        "tiếng Việt" in exp_sys
+        and "pronouns" in exp_sys
+        and "forbidden_outcomes" in exp_sys
+        and "mảng messages rỗng" in exp_sys
+    )
 
 
 def test_fenced_json_local_repair_is_strict():

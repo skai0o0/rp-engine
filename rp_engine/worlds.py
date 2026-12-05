@@ -237,6 +237,11 @@ def validate_and_normalize_world(world_data: dict[str, Any]) -> dict[str, Any]:
             "decision_weights": weights,
             "boundaries": [str(b) for b in (cfg.get("boundaries") or [])],
             **(
+                {"avatar_url": str(cfg["avatar_url"]).strip()}
+                if isinstance(cfg.get("avatar_url"), str) and cfg["avatar_url"].strip()
+                else {}
+            ),
+            **(
                 {"appraisal_profile": cfg["appraisal_profile"]}
                 if cfg.get("appraisal_profile")
                 else {}
@@ -319,8 +324,128 @@ def export_world_pack(world_id: str) -> dict[str, Any]:
     return deepcopy(load_world(world_id))
 
 
+def _normalize_genre(value: object) -> str:
+    from .knowledge import is_valid_genre
+
+    candidate = str(value or "").strip()
+    return candidate if is_valid_genre(candidate) else "slice_of_life"
+
+
+def _extract_v2_actor(
+    cid: str,
+    card: dict[str, Any],
+    *,
+    cast_entry: dict[str, Any] | None = None,
+    rel_edges: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str | None]:
+    meta = card.get("meta") if isinstance(card.get("meta"), dict) else {}
+    core = card.get("core") if isinstance(card.get("core"), dict) else {}
+    appearance = card.get("appearance") if isinstance(card.get("appearance"), dict) else {}
+    cast = cast_entry if isinstance(cast_entry, dict) else {}
+
+    name = (
+        str(
+            cast.get("name")
+            or meta.get("name")
+            or card.get("character_name")
+            or card.get("name")
+            or cid
+        ).strip()
+        or cid
+    )
+
+    try:
+        age = max(1, int(meta.get("age") or card.get("age") or 24))
+    except (TypeError, ValueError):
+        age = 24
+
+    raw_voice = card.get("voice")
+    if isinstance(raw_voice, dict):
+        modes = raw_voice.get("modes") if isinstance(raw_voice.get("modes"), dict) else {}
+        in_person = modes.get("in_person") if isinstance(modes.get("in_person"), dict) else {}
+        parts = [
+            str(p).strip()
+            for p in (
+                raw_voice.get("tone"),
+                raw_voice.get("dialect"),
+                in_person.get("style"),
+                core.get("one_liner"),
+            )
+            if isinstance(p, str) and p.strip()
+        ]
+        voice_text = " · ".join(parts) if parts else "Tự nhiên, rõ ràng."
+    else:
+        voice_text = str(
+            raw_voice
+            or card.get("speech_style")
+            or card.get("description")
+            or core.get("one_liner")
+            or "Thân thiện, tự nhiên."
+        ).strip()
+
+    pronouns: dict[str, list[str]] = {"user": ["tôi", "bạn"], "default": ["tôi", "bạn"]}
+    if isinstance(card.get("pronouns"), dict):
+        for target_id, pair in card["pronouns"].items():
+            if isinstance(pair, list) and len(pair) == 2:
+                pronouns[str(target_id)] = [str(pair[0]), str(pair[1])]
+    elif isinstance(raw_voice, dict) and isinstance(raw_voice.get("pronoun_defaults"), dict):
+        pdefaults = raw_voice["pronoun_defaults"]
+        pair_cfg = pdefaults.get("close_peer") or pdefaults.get("acquaintance")
+        if isinstance(pair_cfg, dict) and pair_cfg.get("self") and pair_cfg.get("call"):
+            pair = [str(pair_cfg["self"]), str(pair_cfg["call"])]
+            pronouns = {"user": list(pair), "default": list(pair)}
+
+    if isinstance(rel_edges, dict) and isinstance(rel_edges.get(cid), dict):
+        for target_id, edge_cfg in rel_edges[cid].items():
+            if not isinstance(edge_cfg, dict):
+                continue
+            default_edge = (
+                edge_cfg.get("default") if isinstance(edge_cfg.get("default"), dict) else edge_cfg
+            )
+            if (
+                isinstance(default_edge, dict)
+                and default_edge.get("self")
+                and default_edge.get("call")
+            ):
+                pair = [str(default_edge["self"]), str(default_edge["call"])]
+                pronouns[str(target_id)] = list(pair)
+                if str(target_id) == "user":
+                    pronouns["default"] = list(pair)
+
+    raw_boundaries = (
+        core.get("boundaries")
+        if isinstance(core.get("boundaries"), list)
+        else card.get("boundaries")
+    )
+    boundaries = [str(b).strip() for b in (raw_boundaries or []) if str(b).strip()]
+
+    actor: dict[str, Any] = {
+        "name": name,
+        "age": age,
+        "voice": voice_text[:240],
+        "pronouns": pronouns,
+        "boundaries": boundaries,
+    }
+    if isinstance(card.get("personality"), dict):
+        actor["personality"] = card["personality"]
+    if isinstance(card.get("initial_goals"), list):
+        actor["initial_goals"] = card["initial_goals"]
+    else:
+        goal_text = str(cast.get("goal") or card.get("goal") or "").strip()
+        if goal_text:
+            actor["initial_goals"] = [{"id": f"g_{cid}_1", "text": goal_text, "status": "active"}]
+    avatar_raw = cast.get("avatar_url") or card.get("avatar_url") or appearance.get("avatar_url")
+    if isinstance(avatar_raw, str) and avatar_raw.strip():
+        actor["avatar_url"] = avatar_raw.strip()
+
+    start_loc = cast.get("start_location") or card.get("location")
+    return actor, str(start_loc).strip() if isinstance(
+        start_loc, str
+    ) and start_loc.strip() else None
+
+
 def import_world_or_card(raw: dict[str, Any]) -> dict[str, Any]:
-    """Import native `rp-engine-world`, `world-v2`, or single `char-v2` JSON pack."""
+    """Import native `rp-engine-world`, RP Lab `world-v2`, or `char-v2` JSON pack."""
     if not isinstance(raw, dict):
         raise TypeError("invalid_world_pack")
 
@@ -328,127 +453,175 @@ def import_world_or_card(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(raw.get("locations"), dict) and isinstance(raw.get("actors"), dict):
         return save_custom_world(raw)
 
-    # 2. Group world-v2 format
+    meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+
+    # 2. Group world-v2 format (both RP Lab full schema and simplified rooms/characters schema)
     rooms_raw = raw.get("rooms") or raw.get("locations")
     chars_raw = raw.get("characters") or raw.get("npcs")
-    if isinstance(rooms_raw, (dict, list)) and isinstance(chars_raw, (dict, list)):
+    cast_raw = raw.get("cast")
+    if isinstance(rooms_raw, (dict, list)) and (
+        isinstance(chars_raw, (dict, list)) or isinstance(cast_raw, list)
+    ):
         wid = _slugify(
-            str(raw.get("world_id") or raw.get("id") or raw.get("title") or "custom_world"),
+            str(
+                raw.get("world_id")
+                or raw.get("id")
+                or meta.get("id")
+                or raw.get("title")
+                or meta.get("name")
+                or "custom_world"
+            ),
             "custom_world",
         )
-        wname = str(raw.get("world_name") or raw.get("title") or raw.get("name") or wid)
+        wname = str(
+            meta.get("name") or raw.get("world_name") or raw.get("title") or raw.get("name") or wid
+        )
         locs: dict[str, dict] = {}
+        parent_edges: list[dict[str, Any]] = []
         if isinstance(rooms_raw, list):
             for idx, r in enumerate(rooms_raw):
-                rid = _slugify(str((r or {}).get("id") or f"room_{idx + 1}"), f"room_{idx + 1}")
-                locs[rid] = {"name": str((r or {}).get("name") or rid)}
+                rdict = r if isinstance(r, dict) else {}
+                rid = _slugify(str(rdict.get("id") or f"room_{idx + 1}"), f"room_{idx + 1}")
+                locs[rid] = {"name": str(rdict.get("name") or rid)}
         else:
-            locs = {str(k): {"name": str((v or {}).get("name") or k)} for k, v in rooms_raw.items()}
+            for k, v in rooms_raw.items():
+                vdict = v if isinstance(v, dict) else {}
+                locs[str(k)] = {"name": str(vdict.get("name") or k)}
+            for k, v in rooms_raw.items():
+                vdict = v if isinstance(v, dict) else {}
+                parent = vdict.get("parent")
+                if isinstance(parent, str) and parent in locs and parent != str(k):
+                    parent_edges.append({"ends": [parent, str(k)]})
+        if not locs:
+            raise ValueError("invalid_world_pack")
+
         first_loc = next(iter(locs))
-        actors: dict[str, dict] = {}
-        positions: dict[str, str] = {"user": first_loc}
-        char_items = (
-            chars_raw.items()
-            if isinstance(chars_raw, dict)
-            else [
-                (
-                    _slugify(
-                        str((c or {}).get("id") or (c or {}).get("name") or f"npc_{i}"), f"npc_{i}"
-                    ),
-                    c,
-                )
-                for i, c in enumerate(chars_raw, 1)
-            ]
+        rel_edges = (
+            raw["relationships"].get("edges")
+            if isinstance(raw.get("relationships"), dict)
+            else None
         )
-        for cid, c in char_items:
-            cdict = c if isinstance(c, dict) else {}
-            loc = str(cdict.get("location") or first_loc)
-            if loc not in locs:
-                loc = first_loc
-            positions[str(cid)] = loc
-            actors[str(cid)] = {
-                "name": str(cdict.get("name") or cid),
-                "voice": str(cdict.get("voice") or cdict.get("speech_style") or "Tự nhiên."),
-                "pronouns": cdict.get("pronouns")
-                or {"user": ["tôi", "bạn"], "default": ["tôi", "bạn"]},
-                "boundaries": list(cdict.get("boundaries") or []),
-                **(
-                    {"personality": cdict["personality"]}
-                    if isinstance(cdict.get("personality"), dict)
-                    else {}
-                ),
-                **(
-                    {"initial_goals": cdict["initial_goals"]}
-                    if isinstance(cdict.get("initial_goals"), list)
-                    else {}
-                ),
-            }
-        edges = raw.get("edges") or [
-            {"ends": [a, b]} for a, b in zip(list(locs)[:-1], list(locs)[1:], strict=False)
-        ]
+        char_map: dict[str, dict[str, Any]] = {}
+        if isinstance(chars_raw, dict):
+            char_map = {str(k): (v if isinstance(v, dict) else {}) for k, v in chars_raw.items()}
+        elif isinstance(chars_raw, list):
+            for i, c in enumerate(chars_raw, 1):
+                cdict = c if isinstance(c, dict) else {}
+                cmeta = cdict.get("meta") if isinstance(cdict.get("meta"), dict) else {}
+                cid = _slugify(
+                    str(cdict.get("id") or cmeta.get("name") or cdict.get("name") or f"npc_{i}"),
+                    f"npc_{i}",
+                )
+                char_map[cid] = cdict
+
+        cast_by_id: dict[str, dict[str, Any]] = {}
+        if isinstance(cast_raw, list):
+            for i, c in enumerate(cast_raw, 1):
+                cdict = c if isinstance(c, dict) else {}
+                cid = _slugify(
+                    str(
+                        cdict.get("id")
+                        or cdict.get("character_id")
+                        or cdict.get("name")
+                        or f"npc_{i}"
+                    ),
+                    f"npc_{i}",
+                )
+                cast_by_id[cid] = cdict
+                if isinstance(cdict.get("character"), dict):
+                    char_map.setdefault(cid, cdict["character"])
+
+        actor_ids = list(dict.fromkeys([*cast_by_id.keys(), *char_map.keys()]))
+        if not actor_ids:
+            raise ValueError("invalid_world_pack")
+
+        actors: dict[str, dict[str, Any]] = {}
+        positions: dict[str, str] = {"user": first_loc}
+        for cid in actor_ids:
+            card = char_map.get(cid, {})
+            cast_entry = cast_by_id.get(cid)
+            actor, start_loc = _extract_v2_actor(
+                cid, card, cast_entry=cast_entry, rel_edges=rel_edges
+            )
+            loc = start_loc if start_loc in locs else first_loc
+            positions[cid] = loc
+            actors[cid] = actor
+
+        edges = (
+            raw.get("edges")
+            or parent_edges
+            or [{"ends": [a, b]} for a, b in zip(list(locs)[:-1], list(locs)[1:], strict=False)]
+        )
+
+        clock_seconds = 64800
+        if isinstance(raw.get("clock"), dict) and isinstance(raw["clock"].get("start"), dict):
+            st = raw["clock"]["start"]
+            try:
+                clock_seconds = (int(st.get("hour", 18)) % 24) * 3600 + (
+                    int(st.get("minute", 0)) % 60
+                ) * 60
+            except (TypeError, ValueError):
+                clock_seconds = 64800
+
+        fact_catalog: dict[str, dict[str, Any]] = {}
+        initial_facts: dict[str, list[str]] = {}
+        if isinstance(raw.get("initial_facts"), list):
+            all_witnesses = ["user", *actors.keys()]
+            for idx, item in enumerate(raw["initial_facts"], 1):
+                if not isinstance(item, dict) or not str(item.get("text") or "").strip():
+                    continue
+                fid = _slugify(str(item.get("id") or f"fact_{idx}"), f"fact_{idx}")
+                fact_catalog[fid] = {
+                    "text": str(item["text"]).strip(),
+                    "truth_status": "confirmed",
+                }
+                known_by = item.get("known_by")
+                if not isinstance(known_by, list) or "all" in known_by:
+                    initial_facts[fid] = list(all_witnesses)
+                else:
+                    valid_w = [str(w) for w in known_by if str(w) == "user" or str(w) in actors]
+                    if valid_w:
+                        initial_facts[fid] = valid_w
+
         return save_custom_world(
             {
                 "id": wid,
                 "name": wname,
-                "default_genre": str(
-                    raw.get("genre") or raw.get("default_genre") or "slice_of_life"
+                "default_genre": _normalize_genre(
+                    meta.get("genre") or raw.get("genre") or raw.get("default_genre")
                 ),
+                "clock_seconds": clock_seconds,
                 "locations": locs,
                 "edges": edges,
                 "positions": positions,
                 "actors": actors,
+                **({"fact_catalog": fact_catalog} if fact_catalog else {}),
+                **({"initial_facts": initial_facts} if initial_facts else {}),
             }
         )
 
-    # 3. Single char-v2 card format
-    cname = str(raw.get("character_name") or raw.get("name") or "").strip()
+    # 3. Single char-v2 card format (both RP Lab `meta` schema and simplified flat card)
+    if raw.get("format") == "char-v2" and meta.get("fictional") is False:
+        raise ValueError("invalid_world_pack")
+    cname = str(raw.get("character_name") or raw.get("name") or meta.get("name") or "").strip()
     if cname:
         cid = _slugify(str(raw.get("id") or cname), "custom_npc")
         wid = _slugify(f"card_{cid}", "card_world")
-        voice = str(
-            raw.get("voice")
-            or raw.get("speech_style")
-            or raw.get("description")
-            or "Thân thiện, tự nhiên."
-        )
-        boundaries = [str(b) for b in (raw.get("boundaries") or [])]
-        goal_text = str(raw.get("goal") or "").strip()
+        actor, _ = _extract_v2_actor(cid, raw)
         return save_custom_world(
             {
                 "id": wid,
-                "name": f"Thế giới của {cname}",
-                "default_genre": str(raw.get("genre") or "slice_of_life"),
+                "name": f"Thế giới của {actor['name']}",
+                "default_genre": _normalize_genre(raw.get("genre") or meta.get("genre")),
                 "scenario_id": f"{wid}_intro",
-                "scenario_label": f"Gặp {cname}",
+                "scenario_label": f"Gặp {actor['name']}",
                 "locations": {
                     "common_room": {"name": "Phòng sinh hoạt chung"},
                     "quiet_corner": {"name": "Góc yên tĩnh"},
                 },
                 "edges": [{"ends": ["common_room", "quiet_corner"]}],
                 "positions": {"user": "common_room", cid: "common_room"},
-                "actors": {
-                    cid: {
-                        "name": cname,
-                        "voice": voice[:240],
-                        "pronouns": raw.get("pronouns")
-                        or {"user": ["mình", "bạn"], "default": ["mình", "bạn"]},
-                        "boundaries": boundaries,
-                        **(
-                            {"personality": raw["personality"]}
-                            if isinstance(raw.get("personality"), dict)
-                            else {}
-                        ),
-                        **(
-                            {
-                                "initial_goals": [
-                                    {"id": f"g_{cid}_1", "text": goal_text, "status": "active"}
-                                ]
-                            }
-                            if goal_text
-                            else {}
-                        ),
-                    }
-                },
+                "actors": {cid: actor},
             }
         )
 

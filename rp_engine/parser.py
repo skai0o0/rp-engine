@@ -402,7 +402,7 @@ def parse_free_text(
         segments.append(emote)
         pending_volume = None
 
-    def add_speech(raw: str) -> None:
+    def add_speech(raw: str, *, uncertain: bool = False) -> None:
         nonlocal pending_volume
         cleaned = " ".join(raw.strip().split())
         if not cleaned:
@@ -412,6 +412,8 @@ def parse_free_text(
         )
         pending_volume = None
         segment: dict = {"kind": "say", "text": cleaned}
+        if uncertain:
+            segment["modality"] = "uncertain"
         if vol_mode:
             segment["volume"] = vol_mode
         if target := _speech_target(cleaned, world, valid_target or vol_target):
@@ -421,7 +423,7 @@ def parse_free_text(
     cursor = 0
     for match in _TOKEN_RE.finditer(raw_text):
         if match.start() > cursor:
-            add_speech(raw_text[cursor : match.start()])
+            add_speech(raw_text[cursor : match.start()], uncertain=True)
         cursor = match.end()
         if match.group(1) is not None:
             # Thought inside (...) is stripped locally and never recorded.
@@ -438,10 +440,10 @@ def parse_free_text(
         else:
             spoken = match.group(3) if match.group(3) is not None else match.group(4)
             if spoken is not None:
-                add_speech(spoken)
+                add_speech(spoken, uncertain=False)
 
     if cursor < len(raw_text):
-        add_speech(raw_text[cursor:])
+        add_speech(raw_text[cursor:], uncertain=True)
     flush_pending_volume()
 
     return segments[:12]

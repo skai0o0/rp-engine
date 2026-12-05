@@ -12,7 +12,6 @@ from .memory import normalize_memory
 from .world import inventory_view, public_scene, room_items_view
 from .worlds import world_for_state
 
-_SAFE_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".avif")
 _TITLE_CLEAN_RE = re.compile(r"\s+")
 
 
@@ -21,7 +20,7 @@ def sanitize_asset_url(url: str | None) -> str | None:
     if not isinstance(url, str):
         return None
     cleaned = url.strip()
-    if not cleaned or len(cleaned) > 512:
+    if not cleaned or len(cleaned) > 512 or any(ch in cleaned for ch in ("\r", "\n", "\t", "\\")):
         return None
     if cleaned.startswith("/") and not cleaned.startswith("//"):
         return cleaned

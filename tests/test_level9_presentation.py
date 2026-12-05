@@ -459,3 +459,162 @@ def test_06_asset_url_sanitization_and_fallback(tmp_path, monkeypatch):
             "fallback": "initials",
             "initial": "Q",
         }
+
+
+def test_07_p0_avatar_preservation_full_v2_importer_and_scope_ceiling(tmp_path, monkeypatch):
+    # 1. actor.avatar_url survives world creation and unsafe values remain redacted.
+    with _client(tmp_path, monkeypatch) as c:
+        created = c.post(
+            "/api/v1/worlds",
+            json={
+                "id": "actor_avatar_direct",
+                "name": "Kiểm thử avatar trực tiếp",
+                "scenario_id": "actor_avatar_direct_intro",
+                "locations": {"room": {"name": "Phòng"}},
+                "edges": [],
+                "positions": {"user": "room", "npc_ok": "room", "npc_bad": "room"},
+                "actors": {
+                    "npc_ok": {
+                        "name": "Hà",
+                        "voice": "Nhẹ.",
+                        "avatar_url": "https://cdn.example.com/ha.png",
+                    },
+                    "npc_bad": {
+                        "name": "Khải",
+                        "voice": "Trầm.",
+                        "avatar_url": "https://evil.test/\nscript",
+                    },
+                },
+            },
+        )
+        assert created.status_code == 201, created.text
+        s_av = c.post(
+            "/api/v1/sessions",
+            json={"world_id": "actor_avatar_direct", "scenario": "actor_avatar_direct_intro"},
+        ).json()
+        pres_av = c.get(f"/api/v1/sessions/{s_av['id']}/presentation?scope=player").json()
+        chars_av = {ch["id"]: ch for ch in pres_av["characters"]}
+        assert chars_av["npc_ok"]["avatar"]["url"] == "https://cdn.example.com/ha.png"
+        assert chars_av["npc_bad"]["avatar"]["url"] is None
+
+        # 2. Full RP Lab v2 char-v2 and world-v2 schemas import cleanly; fictional=False rejected.
+        non_fictional = c.post(
+            "/api/v1/worlds/import",
+            json={
+                "payload": {
+                    "format": "char-v2",
+                    "id": "real_person",
+                    "meta": {"name": "X", "fictional": False},
+                }
+            },
+        )
+        assert non_fictional.status_code == 422
+
+        char_v2_full = c.post(
+            "/api/v1/worlds/import",
+            json={
+                "payload": {
+                    "format": "char-v2",
+                    "id": "vy_full",
+                    "meta": {"name": "Tường Vy", "age": 22, "fictional": True},
+                    "core": {
+                        "one_liner": "Thủ thư thích cà phê đen.",
+                        "boundaries": ["Không tiết lộ nhật ký thư viện"],
+                    },
+                    "voice": {
+                        "dialect": "Nam Bộ",
+                        "tone": "Nhẹ nhàng nhưng dứt khoát",
+                        "pronoun_defaults": {"close_peer": {"self": "tui", "call": "cậu"}},
+                        "modes": {"in_person": {"style": "Nói chậm rãi, mỉm cười nhẹ."}},
+                    },
+                    "appearance": {"avatar_url": "https://cdn.example.com/vy.png"},
+                }
+            },
+        )
+        assert char_v2_full.status_code == 201, char_v2_full.text
+        vy_world = char_v2_full.json()["world"]
+        assert vy_world["actors"]["vy_full"]["name"] == "Tường Vy"
+        assert vy_world["actors"]["vy_full"]["pronouns"]["user"] == ["tui", "cậu"]
+        assert "{" not in vy_world["actors"]["vy_full"]["voice"]
+
+        world_v2_full = c.post(
+            "/api/v1/worlds/import",
+            json={
+                "payload": {
+                    "format": "world-v2",
+                    "id": "ktx_hoa_phuong",
+                    "meta": {"name": "KTX Hoa Phượng", "genre": "drama"},
+                    "clock": {"mode": "calendar", "start": {"hour": 8, "minute": 30}},
+                    "locations": {
+                        "san_ktx": {"name": "Sảnh KTX", "parent": None},
+                        "phong_304": {"name": "Phòng 304", "parent": "san_ktx"},
+                    },
+                    "characters": {
+                        "thao": {
+                            "meta": {"name": "Thảo", "age": 21, "fictional": True},
+                            "core": {"boundaries": ["Không cho mượn chìa khóa"]},
+                            "voice": {
+                                "tone": "Bình tĩnh",
+                                "modes": {"in_person": {"style": "Gọn gàng"}},
+                            },
+                        }
+                    },
+                    "cast": [
+                        {"id": "thao", "start_location": "phong_304", "goal": "Ôn thi cuối kỳ"}
+                    ],
+                    "relationships": {
+                        "edges": {"thao": {"user": {"default": {"self": "mình", "call": "bạn"}}}}
+                    },
+                    "initial_facts": [
+                        {
+                            "id": "mat_dien_ktx",
+                            "text": "Tối nay khu B cúp điện.",
+                            "known_by": ["all"],
+                        }
+                    ],
+                }
+            },
+        )
+        assert world_v2_full.status_code == 201, world_v2_full.text
+        ktx_w = world_v2_full.json()["world"]
+        assert ktx_w["default_genre"] == "drama"
+        assert ktx_w["positions"]["thao"] == "phong_304"
+        assert ktx_w["edges"] == [{"ends": ["san_ktx", "phong_304"]}]
+        ktx_scen = next(iter(ktx_w["scenarios"]))
+        s_ktx = c.post(
+            "/api/v1/sessions", json={"world_id": "ktx_hoa_phuong", "scenario": ktx_scen}
+        ).json()
+        assert s_ktx["scene"]["clock"] == "08:30:00"
+
+        # 3. Export respects ?scope=player and rejects disallowed scope when RP_MAX_CLIENT_SCOPE=player.
+        s_house = c.post("/api/v1/sessions", json={"scenario": "golden"}).json()
+        sid_h = s_house["id"]
+        exp_player = c.get(f"/api/v1/sessions/{sid_h}/export?scope=player").json()
+        assert exp_player["format"] == "rp-engine-player-export-v0.6"
+        assert "state" not in exp_player
+        assert exp_player["presentation"]["scope"] == "player"
+        assert exp_player["presentation"]["debug"] is None
+
+    monkeypatch.setenv("RP_MAX_CLIENT_SCOPE", "player")
+    with _client(tmp_path, monkeypatch) as c_locked:
+        s_locked = c_locked.post("/api/v1/sessions", json={"scenario": "golden"}).json()
+        sid_l = s_locked["id"]
+        assert (
+            c_locked.get(f"/api/v1/sessions/{sid_l}/presentation?scope=player").status_code == 200
+        )
+        assert c_locked.get(f"/api/v1/sessions/{sid_l}/export").status_code == 200
+        assert "state" not in c_locked.get(f"/api/v1/sessions/{sid_l}/export").json()
+        for url in (
+            f"/api/v1/sessions/{sid_l}/presentation?scope=author",
+            f"/api/v1/sessions/{sid_l}/presentation?scope=debug",
+            f"/api/v1/sessions/{sid_l}/inspector?scope=debug",
+            f"/api/v1/sessions/{sid_l}/acc?scope=author",
+            f"/api/v1/sessions/{sid_l}/export?scope=author",
+        ):
+            r = c_locked.get(url)
+            assert r.status_code == 403 and r.json()["detail"]["code"] == "scope_forbidden"
+        r_prev = c_locked.post(
+            f"/api/v1/sessions/{sid_l}/acc/preview",
+            json={"draft_text": "hello", "view_scope": "debug"},
+        )
+        assert r_prev.status_code == 403 and r_prev.json()["detail"]["code"] == "scope_forbidden"

@@ -30,6 +30,7 @@ const errors = new Set([
   "acc_cognition_invalidated",
   "builtin_world_protected",
   "invalid_world_pack",
+  "scope_forbidden",
 ]);
 
 function match(parts: string[], method: string) {

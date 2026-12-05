@@ -62,6 +62,12 @@ _SOURCE_AUTHORITY = {
     "user_extension": 1,
     "imported": 0,
 }
+_CONFLICT_STRATEGY_RANK = {
+    "reject_conflict": 4,
+    "prefer_authoritative_source": 3,
+    "highest_priority": 2,
+    "merge": 1,
+}
 _ID_RE = re.compile(r"^[a-zA-Z0-9_.:-]{1,80}$")
 _REDOS_NESTED_RE = re.compile(r"\([^)]*[+*?][^)]*\)[+*?]|\{[0-9]{2,}")
 _INJECTION_PATTERNS = (
@@ -671,6 +677,7 @@ def compile_acc_stage(
             "context_hash": "",
             "cognition_hash": cognition_acc_hash(acc),
             "next_counters": base_counters,
+            "updated_counters": {},
         }
 
     limits = {**DEFAULT_ACC_LIMITS, **(acc.get("limits") or {})}
@@ -694,7 +701,9 @@ def compile_acc_stage(
     activated_trace: list[dict[str, Any]] = []
     rejected_trace: list[dict[str, Any]] = []
     next_counters = deepcopy(base_counters)
+    updated_counters: dict[str, dict[str, Any]] = {}
     all_active_ids: list[str] = []
+    global_candidates: list[tuple[str, dict[str, Any], str]] = []
 
     for actor_id, auth in authorized_by_actor.items():
         auth_text = str(auth.get("text") or "")
@@ -856,7 +865,13 @@ def compile_acc_stage(
             if len(items) == 1:
                 resolved.append(items[0])
                 continue
-            strategy = (items[0][0].get("conflict") or {}).get("strategy", "highest_priority")
+            strategy = max(
+                (
+                    (item[0].get("conflict") or {}).get("strategy", "highest_priority")
+                    for item in items
+                ),
+                key=lambda s: _CONFLICT_STRATEGY_RANK.get(s, 2),
+            )
             if strategy == "merge":
                 resolved.extend(items)
             elif strategy == "reject_conflict":
@@ -892,68 +907,75 @@ def compile_acc_stage(
                         {"id": entry["id"], "actor_id": actor_id, "reason": "conflict_priority"}
                     )
 
-        resolved.sort(
-            key=lambda x: (
-                -int((x[0].get("placement") or {}).get("priority", 50)),
-                x[0]["id"],
-            )
-        )
-
-        actor_items: list[dict[str, Any]] = []
         for entry, reason in resolved:
-            if len(actor_items) >= max_active:
-                rejected_trace.append(
-                    {"id": entry["id"], "actor_id": actor_id, "reason": "max_active_entries"}
-                )
-                continue
-            entry_cap = min(max_entry_tok, int((entry.get("budget") or {}).get("max_tokens", 200)))
-            content = _trim_content_to_budget(entry["content"], entry_cap)
-            item = {
-                "id": entry["id"],
-                "kind": entry["kind"],
-                "section": (entry.get("placement") or {}).get("section", "world_lore"),
-                "priority": int((entry.get("placement") or {}).get("priority", 50)),
-                "trust": entry.get("trust_level", "untrusted_data"),
-                "content": content,
-            }
-            if approx_tokens(actor_items + [item]) > stage_budget:
-                rejected_trace.append(
-                    {"id": entry["id"], "actor_id": actor_id, "reason": "budget_exceeded"}
-                )
-                continue
-            actor_items.append(item)
-            if entry["id"] not in all_active_ids:
-                all_active_ids.append(entry["id"])
-            activated_trace.append(
-                {
-                    "id": entry["id"],
-                    "actor_id": actor_id,
-                    "kind": entry["kind"],
-                    "section": item["section"],
-                    "priority": item["priority"],
-                    "source": entry.get("source", "user_extension"),
-                    "reason": reason,
-                    "tokens_est": approx_tokens(item),
-                }
-            )
-            if not preview:
-                prev_c = dict(next_counters.get(entry["id"]) or {})
-                sticky_total = int((entry.get("lifetime") or {}).get("sticky_turns", 0))
-                cooldown_total = int((entry.get("lifetime") or {}).get("cooldown_turns", 0))
-                prev_sticky = int(prev_c.get("sticky_remaining", 0))
-                next_sticky = max(0, prev_sticky - 1) if reason == "sticky" else sticky_total
-                cooldown_until = (
-                    turn + cooldown_total + 1 if (cooldown_total > 0 and next_sticky == 0) else 0
-                )
-                next_counters[entry["id"]] = {
-                    "activation_count": int(prev_c.get("activation_count", 0)) + 1,
-                    "last_activated_turn": turn,
-                    "sticky_remaining": next_sticky,
-                    "cooldown_until_turn": cooldown_until,
-                }
+            global_candidates.append((actor_id, entry, reason))
 
-        if actor_items:
-            per_actor[actor_id] = actor_items
+    global_candidates.sort(
+        key=lambda row: (
+            -int((row[1].get("placement") or {}).get("priority", 50)),
+            row[1]["id"],
+            row[0],
+        )
+    )
+    total_selected = 0
+    for actor_id, entry, reason in global_candidates:
+        if total_selected >= max_active:
+            rejected_trace.append(
+                {"id": entry["id"], "actor_id": actor_id, "reason": "max_active_entries"}
+            )
+            continue
+        entry_cap = min(max_entry_tok, int((entry.get("budget") or {}).get("max_tokens", 200)))
+        content = _trim_content_to_budget(entry["content"], entry_cap)
+        item = {
+            "id": entry["id"],
+            "kind": entry["kind"],
+            "section": (entry.get("placement") or {}).get("section", "world_lore"),
+            "priority": int((entry.get("placement") or {}).get("priority", 50)),
+            "trust": entry.get("trust_level", "untrusted_data"),
+            "content": content,
+        }
+        actor_bucket = per_actor.setdefault(actor_id, [])
+        actor_bucket.append(item)
+        if approx_tokens(per_actor) > stage_budget:
+            actor_bucket.pop()
+            if not actor_bucket:
+                del per_actor[actor_id]
+            rejected_trace.append(
+                {"id": entry["id"], "actor_id": actor_id, "reason": "budget_exceeded"}
+            )
+            continue
+        total_selected += 1
+        if entry["id"] not in all_active_ids:
+            all_active_ids.append(entry["id"])
+        activated_trace.append(
+            {
+                "id": entry["id"],
+                "actor_id": actor_id,
+                "kind": entry["kind"],
+                "section": item["section"],
+                "priority": item["priority"],
+                "source": entry.get("source", "user_extension"),
+                "reason": reason,
+                "tokens_est": approx_tokens(item),
+            }
+        )
+        if not preview and entry["id"] not in updated_counters:
+            prev_c = dict(base_counters.get(entry["id"]) or {})
+            sticky_total = int((entry.get("lifetime") or {}).get("sticky_turns", 0))
+            cooldown_total = int((entry.get("lifetime") or {}).get("cooldown_turns", 0))
+            prev_sticky = int(prev_c.get("sticky_remaining", 0))
+            next_sticky = max(0, prev_sticky - 1) if reason == "sticky" else sticky_total
+            cooldown_until = (
+                turn + cooldown_total + 1 if (cooldown_total > 0 and next_sticky == 0) else 0
+            )
+            counter_row = {
+                "activation_count": int(prev_c.get("activation_count", 0)) + 1,
+                "last_activated_turn": turn,
+                "sticky_remaining": next_sticky,
+                "cooldown_until_turn": cooldown_until,
+            }
+            next_counters[entry["id"]] = counter_row
+            updated_counters[entry["id"]] = deepcopy(counter_row)
 
     tokens_est = approx_tokens(per_actor) if per_actor else 0
     ctx_encoded = json.dumps(per_actor, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -973,6 +995,7 @@ def compile_acc_stage(
         "context_hash": context_hash,
         "cognition_hash": cognition_acc_hash(acc),
         "next_counters": next_counters,
+        "updated_counters": updated_counters,
     }
 
 

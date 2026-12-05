@@ -57,6 +57,20 @@ SAFE_JSON = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 LOCAL_ORIGINS = {
     f"http://{host}:{port}" for host in ("localhost", "127.0.0.1", "[::1]") for port in (3000, 8000)
 }
+_SCOPE_RANK: dict[str, int] = {"player": 0, "author": 1, "debug": 2}
+
+
+def _max_client_scope() -> Literal["player", "author", "debug"]:
+    raw = os.getenv("RP_MAX_CLIENT_SCOPE", "debug").strip().lower()
+    if raw == "author":
+        return "author"
+    if raw == "debug":
+        return "debug"
+    return "player"
+
+
+def _scope_allowed(requested: Literal["player", "author", "debug"]) -> bool:
+    return _SCOPE_RANK[requested] <= _SCOPE_RANK[_max_client_scope()]
 
 
 def error_response(code: str, status: int) -> JSONResponse:
@@ -267,19 +281,43 @@ def create_app(
         return {"deleted": True, "id": session_id}
 
     @app.get(router + "/sessions/{session_id}/export")
-    async def export_session(session_id: str):
+    async def export_session(
+        session_id: str,
+        scope: Literal["player", "author", "debug"] | None = Query(None),
+    ):
+        effective_scope: Literal["player", "author", "debug"] = (
+            scope
+            if scope is not None
+            else ("player" if _max_client_scope() == "player" else "author")
+        )
+        if not _scope_allowed(effective_scope):
+            return error_response("scope_forbidden", 403)
+        if effective_scope == "player":
+            session_view = app.state.service.store.session(session_id)
+            return {
+                "format": "rp-engine-player-export-v0.6",
+                "scenario": session_view["scenario"],
+                "world_id": session_view["state"].get("world_id", "house"),
+                "title": session_view.get("title", ""),
+                "presentation": build_presentation_view(session_view, scope="player"),
+                "messages": session_view["messages"],
+            }
         return app.state.service.store.export_session(session_id)
 
     @app.get(router + "/sessions/{session_id}/inspector")
     async def read_inspector(
         session_id: str, scope: Literal["player", "author", "debug"] = Query("debug")
     ):
+        if not _scope_allowed(scope):
+            return error_response("scope_forbidden", 403)
         return public_inspector(app.state.service.store.inspector(session_id), scope=scope)
 
     @app.get(router + "/sessions/{session_id}/presentation")
     async def read_presentation(
         session_id: str, scope: Literal["player", "author", "debug"] = Query("player")
     ):
+        if not _scope_allowed(scope):
+            return error_response("scope_forbidden", 403)
         return build_presentation_view(app.state.service.store.session(session_id), scope=scope)
 
     @app.post(router + "/sessions/{session_id}/rename")
@@ -356,6 +394,8 @@ def create_app(
     async def read_session_acc(
         session_id: str, scope: Literal["player", "author", "debug"] = Query("debug")
     ):
+        if not _scope_allowed(scope):
+            return error_response("scope_forbidden", 403)
         data = app.state.service.store.session(session_id)
         acc = data["state"].get("acc") or default_acc_config()
         if scope == "player":
@@ -410,6 +450,8 @@ def create_app(
 
     @app.post(router + "/sessions/{session_id}/acc/preview")
     async def preview_session_acc(session_id: str, body: AccPreviewRequest):
+        if not _scope_allowed(body.view_scope):
+            return error_response("scope_forbidden", 403)
         data = app.state.service.store.session(session_id)
         state = data["state"]
         from .worlds import world_for_state

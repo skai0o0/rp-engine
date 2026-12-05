@@ -7,6 +7,7 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
 Intent = Literal["acknowledge", "explain", "ask", "respond", "decline", "reassure", "listen"]
 Volume = Literal["whisper", "normal", "shout"]
+Modality = Literal["speech", "action", "thought", "uncertain"]
 
 
 class Contract(BaseModel):
@@ -33,6 +34,7 @@ class Segment(Contract):
     text: Text | None = None
     topic: Key | None = None
     volume: Volume | None = None
+    modality: Modality | None = None
 
     @model_validator(mode="after")
     def check_fields(self):

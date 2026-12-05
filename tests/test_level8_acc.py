@@ -439,14 +439,38 @@ def test_08_cognition_edit_invalidates_expression_recompile_checkpoint(tmp_path)
         assert rg_bad["status"] == "failed" and rg_bad["error"] == "acc_cognition_invalidated"
         assert rg_bad["api_calls"] == 0
 
-        # Full retry re-runs Cognition + Expression (2 calls) with the updated Cognition ACC.
-        full_retry = c.post(
+        # Full retry defaults to recompile_acc=False -> pins the original Turn 1 Cognition ACC.
+        full_pinned = c.post(
             f"/api/v1/sessions/{sid}/generations/{gid}/retry",
             json={
-                "client_request_id": "r_full",
+                "client_request_id": "r_full_pinned",
                 "expected_state_version": s1["version"],
                 "branch_id": s1["branch_id"],
                 "mode": "full",
+            },
+        ).json()["id"]
+        rg_pinned = _wait_turn(c, sid, full_pinned)
+        assert rg_pinned["status"] == "committed" and rg_pinned["api_calls"] == 2
+        assert "acc_context" not in spy.cognition[-1]["actors"][0]
+
+        s2 = c.get(f"/api/v1/sessions/{sid}").json()
+        # Switch back to the branch holding cog_rule_new, then explicit recompile_acc=True adopts it.
+        s1_back = c.post(
+            f"/api/v1/sessions/{sid}/branches/switch",
+            json={
+                "branch_id": s1["branch_id"],
+                "expected_branch_id": s2["branch_id"],
+                "expected_state_version": s2["version"],
+            },
+        ).json()
+        full_retry = c.post(
+            f"/api/v1/sessions/{sid}/generations/{gid}/retry",
+            json={
+                "client_request_id": "r_full_recompile",
+                "expected_state_version": s1_back["version"],
+                "branch_id": s1_back["branch_id"],
+                "mode": "full",
+                "recompile_acc": True,
             },
         ).json()["id"]
         rg_full = _wait_turn(c, sid, full_retry)
@@ -861,3 +885,128 @@ def test_12_acc_security_redos_player_preview_sticky_branch_and_decision_retry(t
         rg_dec = _wait_turn(c, sid, bad_dec_retry)
         assert rg_dec["status"] == "failed" and rg_dec["error"] == "acc_cognition_invalidated"
         assert rg_dec["api_calls"] == 0
+
+
+def test_13_p0_acc_counter_preservation_request_budget_and_strictest_conflict(tmp_path):
+    # 1. Cognition-only sticky/cooldown counter survives Turn 2 when Expression stage also runs ACC.
+    spy = _SpyBackend()
+    with _client(tmp_path, spy) as c:
+        s = c.post("/api/v1/sessions", json={"scenario": "golden"}).json()
+        sid = s["id"]
+        branch_id = s["branch_id"]
+        c.post(
+            f"/api/v1/sessions/{sid}/acc",
+            json={
+                "enabled": True,
+                "mode": "expert",
+                "entries": [
+                    {
+                        "id": "cog_sticky_only",
+                        "kind": "knowledge",
+                        "content": "Chỉ kích hoạt ở Cognition và nhớ trong 2 lượt.",
+                        "target_models": ["cognition"],
+                        "lifetime": {"sticky_turns": 2, "cooldown_turns": 2},
+                        "activation": {"type": "keyword", "keywords": ["kích hoạt"]},
+                    },
+                    {
+                        "id": "exp_always",
+                        "kind": "style",
+                        "content": "Giọng văn tự nhiên.",
+                        "target_models": ["expression"],
+                        "activation": {"type": "always"},
+                    },
+                ],
+                "expected_branch_id": branch_id,
+                "expected_state_version": 0,
+            },
+        )
+        g1 = c.post(
+            f"/api/v1/sessions/{sid}/turns",
+            json={
+                "client_request_id": "p0-ctr-1",
+                "expected_state_version": 0,
+                "branch_id": branch_id,
+                "raw_text": '"Alice ơi, kích hoạt ghi chú nhé!"',
+            },
+        ).json()["id"]
+        assert _wait_turn(c, sid, g1)["status"] == "committed"
+        s1 = c.get(f"/api/v1/sessions/{sid}").json()
+
+        g2 = c.post(
+            f"/api/v1/sessions/{sid}/turns",
+            json={
+                "client_request_id": "p0-ctr-2",
+                "expected_state_version": s1["version"],
+                "branch_id": s1["branch_id"],
+                "raw_text": '"Giờ nói chuyện bình thường thôi."',
+            },
+        ).json()["id"]
+        assert _wait_turn(c, sid, g2)["status"] == "committed"
+        counters_after_t2 = c.get(f"/api/v1/sessions/{sid}/acc").json()["acc_runtime"]["counters"]
+        assert counters_after_t2["cog_sticky_only"]["activation_count"] == 2
+        assert counters_after_t2["cog_sticky_only"]["sticky_remaining"] == 1
+        assert counters_after_t2["exp_always"]["activation_count"] == 2
+
+    # 2. Request-wide budget & max_active cap across multiple actors, plus strictest conflict strategy.
+    world = load_world("house")
+    st = initial_state("golden")
+    st["acc"] = normalize_acc_config(
+        {
+            "enabled": True,
+            "mode": "expert",
+            "limits": {
+                "max_active_entries_per_request": 2,
+                "cognition_optional_budget_tokens": 90,
+            },
+            "entries": [
+                {
+                    "id": "user_loose",
+                    "kind": "knowledge",
+                    "content": "Thử nới lỏng xung đột trước.",
+                    "target_models": ["cognition"],
+                    "conflict": {"group": "safety_group", "strategy": "merge"},
+                    "activation": {"type": "always"},
+                },
+                {
+                    "id": "strict_block",
+                    "kind": "knowledge",
+                    "content": "Ghi chú đối nghịch phải bị từ chối.",
+                    "target_models": ["cognition"],
+                    "conflict": {"group": "safety_group", "strategy": "reject_conflict"},
+                    "activation": {"type": "always"},
+                },
+                {
+                    "id": "heavy_1",
+                    "kind": "knowledge",
+                    "content": "Đoạn ghi chú ngắn vừa ngân sách cho hai nhân vật.",
+                    "target_models": ["cognition"],
+                    "placement": {"section": "world_lore", "priority": 90},
+                    "activation": {"type": "always"},
+                },
+                {
+                    "id": "heavy_2",
+                    "kind": "knowledge",
+                    "content": "Nội dung dài hơn để vượt quá trần token khi cộng dồn toàn bộ request giữa nhiều nhân vật.",
+                    "target_models": ["cognition"],
+                    "placement": {"section": "world_lore", "priority": 10},
+                    "activation": {"type": "always"},
+                },
+            ],
+        }
+    )
+    compiled = compile_acc_stage(
+        world,
+        st,
+        stage="cognition",
+        authorized_by_actor={
+            "alice": {"text": "xin chào", "entities": {"alice"}, "location": "living_room"},
+            "bella": {"text": "xin chào", "entities": {"bella"}, "location": "living_room"},
+        },
+    )
+    assert "user_loose" not in compiled["active_entry_ids"]
+    assert "strict_block" not in compiled["active_entry_ids"]
+    assert sum(len(items) for items in compiled["per_actor"].values()) <= 2
+    assert compiled["tokens_est"] <= 90
+    reasons = {row["reason"] for row in compiled["trace"]["rejected"]}
+    assert "conflict_rejected" in reasons
+    assert reasons & {"max_active_entries", "budget_exceeded"}

@@ -519,9 +519,12 @@ def project_turn(
 
         elif kind == "say":
             text = segment.get("text")
+            modality = segment.get("modality")
             volume = segment.get("volume") or "normal"
             if volume not in {"whisper", "normal", "shout"}:
                 volume = "normal"
+            if modality:
+                event["modality"] = modality
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
                 continue
@@ -538,23 +541,31 @@ def project_turn(
                 event["outcome"] = "unreachable"
                 system("Người được gọi không có mặt.")
                 continue
-            transcript.append(
-                {
-                    "role": "user",
-                    "speaker_id": user,
-                    "speaker": world["player"]["name"],
-                    "text": text,
-                }
-            )
+            transcript_entry: dict = {
+                "role": "user",
+                "speaker_id": user,
+                "speaker": world["player"]["name"],
+                "text": text,
+            }
+            if modality:
+                transcript_entry["modality"] = modality
+            transcript.append(transcript_entry)
             witnesses = [npc_id for npc_id, _ in receivers]
             user_entries.append(
-                {"kind": "say", "text": text, "witnesses": list(witnesses), "location": here}
+                {
+                    "kind": "say",
+                    "text": text,
+                    "witnesses": list(witnesses),
+                    "location": here,
+                    **({"modality": modality} if modality else {}),
+                }
             )
             topic = segment.get("topic")
             topic_rule = world.get("topics", {}).get(topic) if isinstance(topic, str) else None
-            # A client topic is only a hint; apply authored semantics to the preset line itself.
+            # A client topic is only a hint; unmarked 'uncertain' text never mutates preset rules or claims.
             if (
-                topic_rule is None
+                modality == "uncertain"
+                or topic_rule is None
                 or topic_rule["target"] != target
                 or _normalize_preset_text(topic_rule["text"]) != _normalize_preset_text(text)
             ):
@@ -568,7 +579,11 @@ def project_turn(
                         relationship[field] = round(
                             min(1.0, max(0.0, relationship[field] + adjustment)), 2
                         )
-            if not topic_rule and (conflict_truth := check_world_truth_contradiction(world, text)):
+            if (
+                modality != "uncertain"
+                and not topic_rule
+                and (conflict_truth := check_world_truth_contradiction(world, text))
+            ):
                 next_state["claims"].setdefault(
                     f"claim_{event_id}",
                     {
@@ -599,6 +614,8 @@ def project_turn(
                     "direct": target in (None, actor),
                     **({"audible_adjacent": True} if adj else {}),
                 }
+                if modality:
+                    scoped["modality"] = modality
                 if topic is not None:
                     scoped["topic"] = topic
                 evidence[actor].append(scoped)
@@ -716,6 +733,7 @@ def project_turn(
                     "context_hash",
                     "cognition_hash",
                     "next_counters",
+                    "updated_counters",
                 )
             }
     next_state["_turn"] = {

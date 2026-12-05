@@ -542,7 +542,7 @@ class TurnService:
                         if not effective_segments:
                             raise TurnError("retry_unavailable")
                     base = self.store.base_state(session_id, gen_id)["state"]
-                    if retry_of is not None and active_acc is not None:
+                    if retry_of is not None and recompile_acc and active_acc is not None:
                         base["acc"] = deepcopy(active_acc)
                     projected, cognitive_context = project_turn(
                         base, effective_segments, branch_id=active_branch_id
@@ -710,14 +710,18 @@ class TurnService:
                 committed_state = deepcopy(plan["state"])
                 if retry_of is not None and recompile_acc:
                     committed_state["acc"] = deepcopy(acc_for_expression)
-                if acc_cog_meta.get("next_counters") or (
-                    compiled_exp and compiled_exp.get("next_counters")
-                ):
+                cog_updates = acc_cog_meta.get("updated_counters")
+                exp_updates = (compiled_exp or {}).get("updated_counters")
+                if cog_updates is None and acc_cog_meta.get("next_counters"):
+                    cog_updates = acc_cog_meta["next_counters"]
+                if exp_updates is None and compiled_exp and compiled_exp.get("next_counters"):
+                    exp_updates = compiled_exp["next_counters"]
+                if cog_updates or exp_updates:
                     counters = committed_state.setdefault("acc_runtime", {}).setdefault(
                         "counters", {}
                     )
-                    for stage_res in (acc_cog_meta, compiled_exp or {}):
-                        for eid, cdata in (stage_res.get("next_counters") or {}).items():
+                    for updates in (cog_updates or {}, exp_updates or {}):
+                        for eid, cdata in updates.items():
                             counters[eid] = deepcopy(cdata)
                 visible_npc_texts = [item["text"] for item in batch if item["kind"] == "npc"]
                 visible_idx = 0

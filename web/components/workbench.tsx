@@ -297,6 +297,7 @@ export function Workbench() {
     if (!session) {
       setPresentation(null);
       setInspector(null);
+      setAccPreview(null);
       return;
     }
     const controller = new AbortController();
@@ -309,6 +310,7 @@ export function Workbench() {
 
     if (inspectorScope === "player") {
       setInspector(null);
+      setAccPreview(null);
       return () => controller.abort();
     }
     void api
@@ -448,9 +450,12 @@ export function Workbench() {
       await refreshSessionsList();
     });
   }
+  useEffect(() => {
+    setAccPreview(null);
+  }, [session?.id, session?.branch_id]);
   async function exportCurrentSession(targetId: string) {
     try {
-      return await api.exportSession(targetId);
+      return await api.exportSession(targetId, inspectorScope);
     } catch (error) {
       setProblem(errorCopy(error));
       return null;

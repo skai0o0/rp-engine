@@ -359,6 +359,7 @@ const safeErrors: Record<string, string> = {
   acc_cognition_invalidated: "Cấu hình Cognition ACC đã thay đổi; cần dùng chế độ Toàn lượt (S0) để thử lại.",
   builtin_world_protected: "Không thể chỉnh sửa hoặc xóa thế giới tích hợp sẵn.",
   invalid_world_pack: "Dữ liệu thế giới hoặc thẻ nhân vật chưa hợp lệ.",
+  scope_forbidden: "Quyền hiển thị yêu cầu vượt quá giới hạn máy chủ đang cấu hình.",
   backend_unavailable: "Không kết nối được với RP Engine. Kiểm tra backend rồi thử lại.",
 };
 
@@ -543,7 +544,10 @@ export const api = {
     }).then(parseSession),
   deleteSession: (id: string) =>
     requestJson<{ deleted: boolean; id: string }>(sessionPath(id), { method: "DELETE" }),
-  exportSession: (id: string) => requestJson<Record<string, unknown>>(`${sessionPath(id)}/export`),
+  exportSession: (id: string, scope: VisibilityScope = "author") =>
+    requestJson<Record<string, unknown>>(
+      `${sessionPath(id)}/export?scope=${encodeURIComponent(scope)}`
+    ),
   importSession: (payload: Record<string, unknown>) =>
     requestJson<Session>("sessions/import", { body: payload }).then(parseSession),
   session: (id: string, signal?: AbortSignal) =>

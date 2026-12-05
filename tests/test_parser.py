@@ -157,3 +157,31 @@ def test_natural_vietnamese_door_move_close_emote_and_vocatives():
     assert parse_free_text('"Bella sao vậy?"', world, living) == [
         {"kind": "say", "text": "Bella sao vậy?"}
     ]
+
+
+def test_unmarked_free_text_gets_uncertain_modality_and_skips_state_mutation():
+    world = _world()
+    state = initial_state("golden")
+
+    segs = parse_free_text("Mẹ tôi phải nhập viện đột xuất ở bệnh viện Bạch Mai.", world, state)
+    assert segs == [
+        {
+            "kind": "say",
+            "text": "Mẹ tôi phải nhập viện đột xuất ở bệnh viện Bạch Mai.",
+            "modality": "uncertain",
+        }
+    ]
+
+    # Preset line typed without quotation marks stays uncertain and must not mutate preset rules/claims.
+    unquoted_preset = parse_free_text(
+        "Bella sao vậy? Từ sáng đến giờ cô ấy cứ tránh mặt tôi.",
+        world,
+        state,
+        default_target="alice",
+    )
+    assert unquoted_preset[0]["modality"] == "uncertain"
+    projected, cog = project_turn(state, unquoted_preset)
+    assert cog["events"][0]["modality"] == "uncertain"
+    assert projected["claims"] == {}
+    assert projected["facts"] == state["facts"]
+    assert projected["relationships"] == state["relationships"]
