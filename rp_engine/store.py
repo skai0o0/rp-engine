@@ -1,0 +1,442 @@
+"""SQLite checkpoints and branch heads for the single-worker turn engine.
+
+A generation pins an immutable S0 snapshot at claim time. S2 and progress are
+written independently, so model calls never hold a transaction open and a
+failed attempt can still be retried. Only finish publishes a new snapshot.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from os import PathLike, fspath
+from threading import Lock
+from uuid import uuid4
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    scenario TEXT NOT NULL,
+    active_branch_id TEXT NOT NULL,
+    FOREIGN KEY (id, active_branch_id) REFERENCES branches(session_id, id)
+        DEFERRABLE INITIALLY DEFERRED
+);
+CREATE TABLE IF NOT EXISTS branches (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    label TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    parent_branch_id TEXT,
+    parent_version INTEGER,
+    UNIQUE (session_id, id),
+    FOREIGN KEY (session_id, parent_branch_id) REFERENCES branches(session_id, id),
+    FOREIGN KEY (parent_branch_id, parent_version) REFERENCES snapshots(branch_id, version)
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    branch_id TEXT NOT NULL REFERENCES branches(id),
+    version INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    messages TEXT NOT NULL,
+    PRIMARY KEY (branch_id, version)
+);
+CREATE TABLE IF NOT EXISTS generations (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    expected_branch_id TEXT NOT NULL,
+    expected_version INTEGER NOT NULL,
+    base_branch_id TEXT NOT NULL,
+    base_version INTEGER NOT NULL,
+    result_branch_id TEXT,
+    result_version INTEGER,
+    retry_of TEXT REFERENCES generations(id),
+    status TEXT NOT NULL CHECK (status IN ('running', 'committed', 'failed')),
+    stage TEXT NOT NULL CHECK (stage IN (
+        'queued', 'cognition', 'decision', 'expression', 'validation', 'committed', 'failed'
+    )),
+    api_calls INTEGER NOT NULL DEFAULT 0 CHECK (api_calls >= 0),
+    error TEXT,
+    plan TEXT,
+    metrics TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (session_id, request_id),
+    FOREIGN KEY (session_id, expected_branch_id) REFERENCES branches(session_id, id),
+    FOREIGN KEY (session_id, base_branch_id) REFERENCES branches(session_id, id),
+    FOREIGN KEY (session_id, result_branch_id) REFERENCES branches(session_id, id),
+    FOREIGN KEY (expected_branch_id, expected_version) REFERENCES snapshots(branch_id, version),
+    FOREIGN KEY (base_branch_id, base_version) REFERENCES snapshots(branch_id, version),
+    FOREIGN KEY (result_branch_id, result_version) REFERENCES snapshots(branch_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_running_generation_per_session
+    ON generations(session_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS terminal_generation_by_branch
+    ON generations(session_id, COALESCE(result_branch_id, expected_branch_id), sequence DESC)
+    WHERE status IN ('committed', 'failed');
+"""
+
+_PROGRESS_STAGES = {"queued", "cognition", "decision", "expression", "validation"}
+
+
+class StoreError(Exception):
+    """An expected conflict or missing resource, safe to report to a client."""
+
+    def __init__(self, code: str, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+class Store:
+    def __init__(self, path: str | PathLike[str]) -> None:
+        self._path = fspath(path)
+        # A private in-memory SQLite database lasts only as long as its connection.
+        self._memory_lock = Lock()
+        self._memory = self._open() if self._path == ":memory:" else None
+        with self._connection() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "COMMIT;")
+
+    def _open(self) -> sqlite3.Connection:
+        db = sqlite3.connect(
+            self._path, isolation_level=None, check_same_thread=self._path != ":memory:"
+        )
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        if self._memory is not None:
+            with self._memory_lock:
+                yield self._memory
+        else:
+            with closing(self._open()) as db:
+                yield db
+
+    @contextmanager
+    def _transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        with self._connection() as db, db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+
+    @staticmethod
+    def _head(db: sqlite3.Connection, session_id: str) -> sqlite3.Row:
+        row = db.execute(
+            """SELECT s.scenario, s.active_branch_id, b.version
+               FROM sessions s JOIN branches b ON b.id = s.active_branch_id
+               WHERE s.id = ?""",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            raise StoreError("session_not_found", 404, "Session not found.")
+        return row
+
+    @staticmethod
+    def _check_head(head: sqlite3.Row, branch_id: str, version: int) -> None:
+        if (head["active_branch_id"], head["version"]) != (branch_id, version):
+            raise StoreError("stale_version", 409, "The active branch or version changed.")
+
+    @staticmethod
+    def _active(db: sqlite3.Connection, session_id: str) -> sqlite3.Row | None:
+        return db.execute(
+            "SELECT * FROM generations WHERE session_id = ? AND status = 'running'",
+            (session_id,),
+        ).fetchone()
+
+    def _require_idle(self, db: sqlite3.Connection, session_id: str) -> None:
+        if self._active(db, session_id) is not None:
+            raise StoreError("generation_in_progress", 409, "A generation is already running.")
+
+    @staticmethod
+    def _attempt(db: sqlite3.Connection, session_id: str, generation_id: str) -> sqlite3.Row:
+        row = db.execute(
+            "SELECT * FROM generations WHERE session_id = ? AND id = ?",
+            (session_id, generation_id),
+        ).fetchone()
+        if row is None:
+            # Distinguish an absent session without exposing another session's attempts.
+            Store._head(db, session_id)
+            raise StoreError("generation_not_found", 404, "Generation not found.")
+        return row
+
+    @staticmethod
+    def _require_running(attempt: sqlite3.Row) -> None:
+        if attempt["status"] != "running":
+            raise StoreError("generation_not_running", 409, "The generation is no longer running.")
+
+    @staticmethod
+    def _generation_view(attempt: sqlite3.Row) -> dict:
+        result = {
+            key: attempt[key]
+            for key in (
+                "id",
+                "session_id",
+                "base_branch_id",
+                "base_version",
+                "expected_branch_id",
+                "expected_version",
+                "status",
+                "stage",
+                "api_calls",
+                "error",
+                "retry_of",
+            )
+        }
+        result["branch_id"] = attempt["result_branch_id"] or attempt["expected_branch_id"]
+        result["committed_version"] = attempt["result_version"]
+        result["plan"] = json.loads(attempt["plan"]) if attempt["plan"] is not None else None
+        result["metrics"] = json.loads(attempt["metrics"])
+        return result
+
+    @staticmethod
+    def _snapshot(db: sqlite3.Connection, branch_id: str, version: int) -> sqlite3.Row:
+        row = db.execute(
+            "SELECT state, messages FROM snapshots WHERE branch_id = ? AND version = ?",
+            (branch_id, version),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("Missing referenced snapshot.")
+        return row
+
+    def _session_view(self, db: sqlite3.Connection, session_id: str) -> dict:
+        head = self._head(db, session_id)
+        branch_id, version = head["active_branch_id"], head["version"]
+        snapshot = self._snapshot(db, branch_id, version)
+        active = self._active(db, session_id)
+        last = db.execute(
+            """SELECT * FROM generations
+               WHERE session_id = ? AND status IN ('committed', 'failed')
+                 AND COALESCE(result_branch_id, expected_branch_id) = ?
+               ORDER BY sequence DESC LIMIT 1""",
+            (session_id, branch_id),
+        ).fetchone()
+        branches = db.execute(
+            "SELECT id, label, version FROM branches WHERE session_id = ? ORDER BY rowid",
+            (session_id,),
+        )
+        return {
+            "id": session_id,
+            "scenario": head["scenario"],
+            "branch_id": branch_id,
+            "version": version,
+            "state": json.loads(snapshot["state"]),
+            "messages": json.loads(snapshot["messages"]),
+            "branches": [dict(branch) for branch in branches],
+            "active_generation": self._generation_view(active) if active is not None else None,
+            "last_generation": self._generation_view(last) if last is not None else None,
+        }
+
+    def create_session(self, scenario: str, state: dict) -> dict:
+        session_id, branch_id = uuid4().hex, uuid4().hex
+        state_json = _json(state)
+        with self._transaction(write=True) as db:
+            db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (session_id, scenario, branch_id))
+            db.execute(
+                "INSERT INTO branches (id, session_id, label, version) VALUES (?, ?, 'Main', 0)",
+                (branch_id, session_id),
+            )
+            db.execute("INSERT INTO snapshots VALUES (?, 0, ?, '[]')", (branch_id, state_json))
+            return self._session_view(db, session_id)
+
+    def session(self, session_id: str) -> dict:
+        with self._transaction() as db:
+            return self._session_view(db, session_id)
+
+    def generation(self, session_id: str, generation_id: str) -> dict:
+        with self._transaction() as db:
+            return self._generation_view(self._attempt(db, session_id, generation_id))
+
+    def claim(
+        self,
+        session_id: str,
+        request_id: str,
+        branch_id: str,
+        version: int,
+        fingerprint: str,
+        retry_of: str | None = None,
+    ) -> tuple[dict, bool]:
+        with self._transaction(write=True) as db:
+            existing = db.execute(
+                "SELECT * FROM generations WHERE session_id = ? AND request_id = ?",
+                (session_id, request_id),
+            ).fetchone()
+            if existing is not None:
+                if existing["fingerprint"] != fingerprint:
+                    raise StoreError("idempotency_conflict", 409, "Request ID already used.")
+                return self._generation_view(existing), False
+
+            self._check_head(self._head(db, session_id), branch_id, version)
+            self._require_idle(db, session_id)
+            base_branch_id, base_version, plan = branch_id, version, None
+            if retry_of is not None:
+                source = self._attempt(db, session_id, retry_of)
+                if source["status"] not in {"failed", "committed"} or source["plan"] is None:
+                    raise StoreError("retry_unavailable", 409, "No saved plan available for retry.")
+                base_branch_id, base_version = source["base_branch_id"], source["base_version"]
+                plan = source["plan"]
+
+            generation_id = uuid4().hex
+            db.execute(
+                """INSERT INTO generations (
+                       id, session_id, request_id, fingerprint, expected_branch_id,
+                       expected_version, base_branch_id, base_version, retry_of, status, stage, plan
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 'queued', ?)""",
+                (
+                    generation_id,
+                    session_id,
+                    request_id,
+                    fingerprint,
+                    branch_id,
+                    version,
+                    base_branch_id,
+                    base_version,
+                    retry_of,
+                    plan,
+                ),
+            )
+            return self._generation_view(self._attempt(db, session_id, generation_id)), True
+
+    def base_state(self, session_id: str, generation_id: str) -> dict:
+        with self._transaction() as db:
+            attempt = self._attempt(db, session_id, generation_id)
+            base = self._snapshot(db, attempt["base_branch_id"], attempt["base_version"])
+            return {"state": json.loads(base["state"]), "messages": json.loads(base["messages"])}
+
+    def progress(
+        self,
+        session_id: str,
+        generation_id: str,
+        *,
+        stage: str,
+        api_calls: int,
+        metrics: dict | None = None,
+    ) -> None:
+        if stage not in _PROGRESS_STAGES:
+            raise ValueError("Invalid running generation stage.")
+        metrics_json = _json(metrics) if metrics is not None else None
+        with self._transaction(write=True) as db:
+            self._require_running(self._attempt(db, session_id, generation_id))
+            db.execute(
+                """UPDATE generations SET stage = ?, api_calls = ?, metrics = COALESCE(?, metrics)
+                   WHERE id = ?""",
+                (stage, api_calls, metrics_json, generation_id),
+            )
+
+    def save_plan(self, session_id: str, generation_id: str, plan: dict) -> None:
+        # Canonicalize keys so two serializations of the same plan compare equally.
+        plan_json = json.dumps(
+            plan, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
+        )
+        with self._transaction(write=True) as db:
+            attempt = self._attempt(db, session_id, generation_id)
+            self._require_running(attempt)
+            saved = attempt["plan"]
+            if saved is None:
+                db.execute(
+                    "UPDATE generations SET plan = ? WHERE id = ?", (plan_json, generation_id)
+                )
+            elif saved != plan_json:
+                raise StoreError("plan_conflict", 409, "The generation already has a saved plan.")
+
+    def finish(
+        self, session_id: str, generation_id: str, state: dict, messages: list[dict]
+    ) -> dict:
+        state_json = _json(state)
+        with self._transaction(write=True) as db:
+            attempt = self._attempt(db, session_id, generation_id)
+            self._require_running(attempt)
+            expected_branch, expected_version = (
+                attempt["expected_branch_id"],
+                attempt["expected_version"],
+            )
+            self._check_head(self._head(db, session_id), expected_branch, expected_version)
+
+            base_branch, base_version = attempt["base_branch_id"], attempt["base_version"]
+            base = self._snapshot(db, base_branch, base_version)
+            messages_json = _json(json.loads(base["messages"]) + messages)
+            new_version = base_version + 1
+            branch_id = expected_branch
+            if attempt["retry_of"] is not None:
+                branch_id = uuid4().hex
+                count = db.execute(
+                    "SELECT COUNT(*) FROM branches WHERE session_id = ?", (session_id,)
+                ).fetchone()[0]
+                db.execute(
+                    """INSERT INTO branches (id, session_id, label, version, parent_branch_id, parent_version)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        branch_id,
+                        session_id,
+                        f"Retry {count}",
+                        new_version,
+                        base_branch,
+                        base_version,
+                    ),
+                )
+                db.execute(
+                    "INSERT INTO snapshots VALUES (?, ?, ?, ?)",
+                    (branch_id, base_version, base["state"], base["messages"]),
+                )
+            else:
+                db.execute("UPDATE branches SET version = ? WHERE id = ?", (new_version, branch_id))
+
+            db.execute(
+                "INSERT INTO snapshots VALUES (?, ?, ?, ?)",
+                (branch_id, new_version, state_json, messages_json),
+            )
+            if attempt["retry_of"] is not None:
+                db.execute(
+                    "UPDATE sessions SET active_branch_id = ? WHERE id = ?", (branch_id, session_id)
+                )
+            db.execute(
+                """UPDATE generations SET status = 'committed', stage = 'committed',
+                       result_branch_id = ?, result_version = ? WHERE id = ?""",
+                (branch_id, new_version, generation_id),
+            )
+            return self._generation_view(self._attempt(db, session_id, generation_id))
+
+    def fail(self, session_id: str, generation_id: str, error: str) -> dict:
+        with self._transaction(write=True) as db:
+            attempt = self._attempt(db, session_id, generation_id)
+            if attempt["status"] == "failed":
+                return self._generation_view(attempt)
+            self._require_running(attempt)
+            db.execute(
+                "UPDATE generations SET status = 'failed', stage = 'failed', error = ? WHERE id = ?",
+                (error, generation_id),
+            )
+            return self._generation_view(self._attempt(db, session_id, generation_id))
+
+    def switch(
+        self, session_id: str, target_branch_id: str, expected_branch_id: str, expected_version: int
+    ) -> dict:
+        with self._transaction(write=True) as db:
+            self._check_head(self._head(db, session_id), expected_branch_id, expected_version)
+            self._require_idle(db, session_id)
+            target = db.execute(
+                "SELECT 1 FROM branches WHERE id = ? AND session_id = ?",
+                (target_branch_id, session_id),
+            ).fetchone()
+            if target is None:
+                raise StoreError("branch_not_found", 404, "Branch not found.")
+            db.execute(
+                "UPDATE sessions SET active_branch_id = ? WHERE id = ?",
+                (target_branch_id, session_id),
+            )
+            return self._session_view(db, session_id)
+
+    def recover(self) -> None:
+        """Call once on startup, before accepting requests or scheduling work."""
+        with self._transaction(write=True) as db:
+            db.execute(
+                """UPDATE generations SET status = 'failed', stage = 'failed', error = 'interrupted'
+                   WHERE status = 'running'"""
+            )

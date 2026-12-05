@@ -1,0 +1,23 @@
+[Unit]
+Description=RP Engine V0.1 Workbench
+Wants=rp-engine-api.service
+After=rp-engine-api.service
+
+[Service]
+Type=simple
+WorkingDirectory=/root/rp-engine/web
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+Environment=RP_WEB_BUILD_DIR=.next-tailnet
+Environment=RP_BACKEND_URL=http://127.0.0.1:8071
+EnvironmentFile=/etc/rp-engine-workbench.env
+ExecStart=/usr/local/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3071
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,127 @@
+{
+  "format": "rp-engine-world-v0.1",
+  "clock_seconds": 68400,
+  "player": {"id": "user", "name": "Bạn"},
+  "locations": {
+    "living_room": {"name": "Phòng khách"},
+    "kitchen": {"name": "Nhà bếp"},
+    "hallway": {"name": "Hành lang"},
+    "private_room": {"name": "Phòng riêng"}
+  },
+  "edges": [
+    {"ends": ["living_room", "kitchen"], "door_id": "kitchen_door"},
+    {"ends": ["living_room", "hallway"]},
+    {"ends": ["hallway", "private_room"]}
+  ],
+  "doors": {"kitchen_door": {"name": "Cửa bếp"}},
+  "scenarios": {
+    "golden": {"kitchen_door": "closed"},
+    "locked": {"kitchen_door": "locked"}
+  },
+  "positions": {"user": "living_room", "alice": "living_room", "bella": "kitchen", "celine": "private_room"},
+  "actors": {
+    "alice": {
+      "name": "Alice", "age": 26, "accepts_invites": true,
+      "voice": "Thân thiện, giải thích nhẹ nhàng và không trách móc thay người khác.",
+      "pronouns": {"user": ["tớ", "cậu"], "bella": ["em", "chị"], "default": ["tớ", "cậu"]}
+    },
+    "bella": {
+      "name": "Bella", "age": 29, "accepts_invites": false,
+      "voice": "Nói thẳng và tiết chế; quan tâm nhưng biết giữ ranh giới của mình.",
+      "pronouns": {"user": ["tôi", "cậu"], "alice": ["chị", "em"], "celine": ["chị", "em"], "default": ["tôi", "bạn"]}
+    },
+    "celine": {
+      "name": "Celine", "age": 24, "accepts_invites": true,
+      "voice": "Tò mò và lễ phép, hỏi ngắn thay vì đoán mò.",
+      "pronouns": {"user": ["em", "anh"], "bella": ["em", "chị"], "default": ["mình", "bạn"]}
+    }
+  },
+  "relationships": {
+    "alice": {"anger": 0.05, "trust": 0.85, "curiosity": 0.30},
+    "bella": {"anger": 0.75, "trust": 0.40, "concern": 0.10, "belief_uncaring": 0.80},
+    "celine": {"anger": 0.00, "trust": 0.80, "curiosity": 0.85}
+  },
+  "fact_catalog": {
+    "birthday_missed": {"text": "Hôm qua người chơi đã hứa dự sinh nhật Bella nhưng không đến.", "truth_status": "confirmed"},
+    "user_explained_absence": {
+      "text": "Lời người chơi nói với Bella được gắn chủ đề giải thích việc vắng mặt.",
+      "truth_status": "confirmed", "observed_topic": "explain_absence"
+    },
+    "mother_hospitalized": {"text": "Người chơi nói mẹ phải nhập viện đột xuất.", "truth_status": "unverified"},
+    "mother_recovered": {"text": "Người chơi nói mẹ đã ổn.", "truth_status": "unverified"}
+  },
+  "initial_facts": {"birthday_missed": ["alice", "bella"]},
+  "initial_memories": {
+    "mem_082": {"fact_id": "birthday_missed", "witnesses": ["alice", "bella"]}
+  },
+  "durations": {"open": 5, "move": 15, "say": 20, "invite": 5, "look": 5, "wait": 15},
+  "topics": {
+    "ask_about_bella": {
+      "target": "alice", "text": "Bella sao vậy? Từ sáng đến giờ cô ấy cứ tránh mặt tôi."
+    },
+    "explain_absence": {
+      "target": "bella", "text": "Tôi xin lỗi chuyện hôm qua. Mẹ tôi phải nhập viện đột xuất nên tôi không đến được.",
+      "records": ["user_explained_absence", "mother_hospitalized"],
+      "adjust": {"bella": {"anger": -0.25, "trust": 0.10, "concern": 0.55, "belief_uncaring": -0.45}}
+    },
+    "mother_recovered": {
+      "target": "bella", "text": "Mẹ tôi ổn rồi.", "duration": 15, "records": ["mother_recovered"]
+    },
+    "no_pressure": {
+      "target": "bella", "text": "Cậu không cần phải tha thứ ngay đâu.",
+      "adjust": {
+        "bella": {"anger": -0.20, "trust": 0.10, "belief_uncaring": -0.15},
+        "celine": {"curiosity": 0.07}
+      }
+    }
+  },
+  "schedule": [
+    {"at": 68460, "npc_id": "celine", "route": ["private_room", "hallway", "living_room"]}
+  ],
+  "reactions": [
+    {
+      "topic": "ask_about_bella", "npc_id": "alice", "direct": true,
+      "intent": "explain", "fact_ids": ["birthday_missed"],
+      "cue": "Giải thích vì sao Bella buồn, không suy diễn lý do người chơi vắng mặt.",
+      "disclosure": "Hôm qua cậu hứa đến dự sinh nhật Bella, nhưng cậu không đến.",
+      "disclosure_terms": ["sinh nhật"],
+      "remember_as": "mem_083",
+      "open_question": {"id": "why_missed_birthday", "text": "Tại sao người chơi không đến sinh nhật Bella?"}
+    },
+    {
+      "topic": "explain_absence", "npc_id": "bella", "direct": true,
+      "intent": "reassure", "fact_ids": ["user_explained_absence", "mother_hospitalized"],
+      "cue": "Hỏi thăm mẹ người chơi với sự quan tâm; nói rõ vẫn cần thời gian để nguôi giận.",
+      "forbidden_outcomes": ["forgive_fully", "treat_claim_as_verified"]
+    },
+    {
+      "topic": "mother_recovered", "npc_id": "bella", "direct": true,
+      "intent": "acknowledge", "fact_ids": ["mother_recovered"],
+      "cue": "Nhẹ nhõm khi nghe mẹ người chơi đã ổn, không khẳng định là đã xác minh.",
+      "forbidden_outcomes": ["treat_claim_as_verified"]
+    },
+    {
+      "topic": "no_pressure", "npc_id": "celine", "requires_unknown": "birthday_missed",
+      "intent": "ask", "priority": 10, "address": "bella",
+      "cue": "Hỏi Bella chuyện gì đã xảy ra, không đoán trước câu trả lời.",
+      "open_question": {"id": "why_bella_upset", "text": "Chuyện gì khiến Bella buồn?"}
+    },
+    {
+      "topic": "no_pressure", "npc_id": "bella", "direct": true,
+      "intent": "explain", "priority": 9, "fact_ids": ["birthday_missed"],
+      "after": {"npc_id": "celine", "intent": "ask", "topic": "no_pressure"}, "address": "celine",
+      "cue": "Trả lời câu hỏi của Celine; vẫn chưa sẵn sàng tha thứ hẳn.",
+      "forbidden_outcomes": ["forgive_fully", "reveal_other_facts"],
+      "disclosure": "Hôm qua cậu ấy hứa tới sinh nhật chị, nhưng cuối cùng lại không đến.",
+      "disclosure_terms": ["sinh nhật"],
+      "resolve_question": "why_bella_upset",
+      "followup_question": {"id": "why_missed_birthday", "text": "Tại sao người chơi thất hứa không đến sinh nhật Bella?"}
+    },
+    {
+      "topic": "no_pressure", "npc_id": "bella", "direct": true,
+      "intent": "reassure", "priority": 8,
+      "cue": "Cảm ơn người chơi vì không gây sức ép; khẳng định vẫn cần thời gian.",
+      "forbidden_outcomes": ["forgive_fully"]
+    }
+  ]
+}

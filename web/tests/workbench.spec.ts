@@ -1,0 +1,127 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const metrics = (page: Page) => page.getByRole("region", { name: "Chẩn đoán lượt" });
+const scene = (page: Page) => page.getByRole("region", { name: "Cảnh hiện tại" });
+const log = (page: Page) => page.getByRole("group", { name: "Nhật ký đã ghi nhận" });
+const status = (page: Page) => page.getByRole("region", { name: "Nhật ký câu chuyện" }).getByRole("status");
+
+async function open(page: Page, scenario: "golden" | "locked") {
+  await page.goto("/");
+  await expect(page.getByText("Mô phỏng", { exact: true })).toBeVisible();
+  await page.getByLabel("Kịch bản", { exact: true }).selectOption(scenario);
+  await page.getByRole("button", { name: "Mở phiên", exact: true }).click();
+  await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
+}
+
+async function sample(page: Page, index: number) {
+  await page.getByLabel("Lượt mẫu", { exact: true }).selectOption(String(index));
+  await page.getByRole("button", { name: "Nạp mẫu" }).click();
+}
+
+test("commits the Golden fixture through SSE, retries into a new branch, reopens the original", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await open(page, "golden");
+  await expect(log(page).getByRole("listitem")).toHaveCount(0);
+  for (const [index, clock] of ["19:00:20", "19:01:00", "19:01:45"].entries()) {
+    await sample(page, index);
+    const stream = page.waitForResponse((response) => response.url().endsWith("/stream") && response.ok());
+    await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+    expect((await stream).headers()["content-type"]).toContain("text/event-stream");
+    await expect(scene(page).getByText(clock, { exact: true })).toBeVisible();
+    await expect(status(page)).toContainText("Lượt đã ghi nhận");
+    await expect(metrics(page).getByText("2", { exact: true })).toBeVisible();
+  }
+  await expect(scene(page).getByRole("heading", { name: "Nhà bếp" })).toBeVisible();
+  await expect(scene(page).getByText("Celine", { exact: true })).toBeVisible();
+  await expect(log(page).getByText("Celine", { exact: true })).toBeAttached();
+  const original = await page.getByLabel("Chọn nhánh").inputValue();
+  await page.getByRole("button", { name: "Viết phản hồi khác" }).click();
+  await expect(page.getByText("2 nhánh", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Chọn nhánh")).not.toHaveValue(original);
+  await expect(metrics(page).getByText("1", { exact: true })).toBeVisible();
+  await page.getByLabel("Chọn nhánh").selectOption(original);
+  await page.getByRole("button", { name: "Mở nhánh đã chọn" }).click();
+  await expect(metrics(page).getByText("2", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Chọn nhánh")).toHaveValue(original);
+  await expect(scene(page).getByText("19:01:45", { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("locked scenario, keyboard and order controls, private thoughts, SSE fallback, and mobile reflow", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page, "locked");
+  await page.reload();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Đến bàn nhập vai" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+  await expect(scene(page).getByText("Đã khóa", { exact: true })).toBeVisible();
+  await sample(page, 0);
+  const queue = page.locator(".queue-row");
+  await expect(queue.nth(0)).toContainText("Mở cửa");
+  await page.getByRole("button", { name: "Đưa hành động 1 xuống" }).click();
+  await expect(queue.nth(0)).toContainText("Di chuyển");
+  await page.getByRole("button", { name: "Đưa hành động 2 lên" }).click();
+  await expect(queue.nth(0)).toContainText("Mở cửa");
+  await page.getByRole("button", { name: "Suy nghĩ", exact: true }).click();
+  await page.getByLabel("Suy nghĩ riêng", { exact: true }).fill("THOUGHT_SMOKE_PRIVATE");
+  await page.getByRole("button", { name: "Thêm vào hàng đợi" }).click();
+  await expect(queue).toHaveCount(4);
+  await page.route("**/stream", (route) => route.abort());
+  const fallback = page.waitForResponse((response) => /\/generations\/\w+$/.test(response.url()) && response.ok());
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await fallback;
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
+  await expect(scene(page).getByText("Đã khóa", { exact: true })).toBeVisible();
+  await expect(log(page)).not.toContainText(/THOUGHT_SMOKE_PRIVATE|Mẹ tôi phải nhập viện/);
+  for (const width of [320, 375, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});
+
+test("proxy allows both documented loopback hosts and rejects disallowed writes", async ({ request, baseURL }) => {
+  for (const hostname of ["127.0.0.1", "localhost"]) {
+    const health = new URL("/api/v1/health", baseURL);
+    health.hostname = hostname;
+    const response = await request.get(health.href);
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok", mode: "mock" });
+  }
+  const path = "/api/v1/sessions";
+  const mismatch = await request.post(path, { headers: { Origin: "https://example.test" }, data: { scenario: "golden" } });
+  expect(mismatch.status()).toBe(403);
+  const wrongSite = await request.post(path, { headers: { "Sec-Fetch-Site": "cross-site" }, data: { scenario: "golden" } });
+  expect(wrongSite.status()).toBe(403);
+  const wrongType = await request.post(path, { headers: { "Content-Type": "text/plain" }, data: "{}" });
+  expect(wrongType.status()).toBe(415);
+  const oversize = await request.post(path, { headers: { "Content-Type": "application/json" }, data: `{"padding":"${"x".repeat(96_000)}"}` });
+  expect(oversize.status()).toBe(413);
+});
+
+test("uncertain turn reuses its request ID after a lost response", async ({ page }) => {
+  await open(page, "golden");
+  await sample(page, 0);
+  const ids: string[] = [];
+  await page.route("**/turns", async (route) => {
+    ids.push(route.request().postDataJSON().client_request_id);
+    if (ids.length === 1) {
+      // Let this request reach the real mock backend, then simulate losing its reply.
+      const accepted = await route.fetch();
+      expect(accepted.status()).toBe(202);
+      await route.abort();
+    } else await route.continue();
+  });
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Chưa xác nhận" })).toBeVisible();
+  await page.getByRole("button", { name: "Gửi lại yêu cầu" }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBe(ids[1]);
+  await expect(metrics(page).getByText("v1", { exact: true })).toBeVisible();
+  await expect(log(page).getByText("Bella sao vậy? Từ sáng đến giờ cô ấy cứ tránh mặt tôi.", { exact: true })).toHaveCount(1);
+});

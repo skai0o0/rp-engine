@@ -1,0 +1,178 @@
+import { ArrowDown, ArrowRight, ArrowUp, DoorOpen, Eye, Footprints, Hourglass, ListOrdered, LockKeyhole, MessageCircle, Plus, Send, Sparkles, UserPlus, X } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
+import type { Intent, Segment, Session } from "../lib/api";
+import { examples, intentLabels } from "../lib/copy";
+
+export type QueueItem = { id: string; segment: Segment; targetLabel?: string };
+const actions = { say: MessageCircle, open: DoorOpen, move: Footprints, thought: LockKeyhole, wait: Hourglass, invite: UserPlus, look: Eye };
+const kinds = Object.keys(actions) as Intent[];
+const sampleNames: Record<string, string> = { alice: "Alice", bella: "Bella", celine: "Celine", kitchen_door: "Cửa bếp", kitchen: "Nhà bếp" };
+const needsTarget = (kind: Intent) => kind === "open" || kind === "move" || kind === "invite";
+
+function getTargets(session: Session | null, kind: Intent) {
+  if (!session) return [];
+  if (kind === "move") return session.scene.exits.map((exit) => ({ id: exit.id, label: exit.label }));
+  if (kind === "open") return session.scene.exits.flatMap((exit) => exit.door_id ? [{ id: exit.door_id, label: sampleNames[exit.door_id] ?? `Cửa ${exit.label}` }] : []);
+  if (kind === "say" || kind === "invite") return session.scene.nearby.map((actor) => ({ id: actor.id, label: actor.name }));
+  return [];
+}
+
+export function Composer({ session, queue, onQueue, onSend, disabled }: {
+  session: Session | null; queue: QueueItem[]; onQueue: (next: QueueItem[]) => void; onSend: () => void; disabled: boolean;
+}) {
+  const [kind, setKind] = useState<Intent>("say");
+  const [target, setTarget] = useState("");
+  const [text, setText] = useState("");
+  const [manual, setManual] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [announcement, setAnnouncement] = useState("");
+  const [sample, setSample] = useState("");
+  const addButton = useRef<HTMLButtonElement>(null);
+  const targetField = useRef<HTMLSelectElement>(null);
+  const manualField = useRef<HTMLInputElement>(null);
+  const textField = useRef<HTMLTextAreaElement>(null);
+  const removeButtons = useRef(new Map<string, HTMLButtonElement>());
+  const targetAllowed = needsTarget(kind) || kind === "say";
+  const textAllowed = kind === "say" || kind === "thought";
+  const presets = session ? examples[session.scenario] : [];
+  const targets = getTargets(session, kind);
+  const canAdd = !disabled && queue.length < 12;
+  const hasPublicIntent = queue.some((item) => item.segment.kind !== "thought");
+
+  function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canAdd || !session) return;
+    const chosen = target.trim();
+    const line = text.trim();
+    if (targetAllowed && !chosen && needsTarget(kind)) {
+      setProblem("Chọn đối tượng hoặc nhập ID để thêm hành động.");
+      (manual ? manualField.current : targetField.current)?.focus();
+      return;
+    }
+    if (targetAllowed && chosen && !/^[a-zA-Z0-9_.:-]{1,80}$/.test(chosen)) {
+      setProblem("ID chỉ gồm chữ không dấu, số và các dấu _ . : -.");
+      (manual ? manualField.current : targetField.current)?.focus();
+      return;
+    }
+    if (textAllowed && !line) {
+      setProblem(kind === "thought" ? "Nhập suy nghĩ trước khi thêm." : "Nhập lời nói trước khi thêm.");
+      textField.current?.focus();
+      return;
+    }
+    const segment: Segment = { kind, ...(targetAllowed && chosen ? { target: chosen } : {}), ...(textAllowed ? { text: line } : {}) };
+    onQueue([...queue, { id: crypto.randomUUID(), segment, targetLabel: chosen ? targets.find((item) => item.id === chosen)?.label : undefined }]);
+    setAnnouncement(`Đã thêm ${intentLabels[kind].toLocaleLowerCase("vi")} ở vị trí ${queue.length + 1}.`);
+    setText("");
+    setProblem("");
+  }
+
+  function remove(index: number) {
+    const next = queue.filter((_, position) => position !== index);
+    const nextFocus = next[index] ?? next[index - 1];
+    setAnnouncement(`Đã xóa hành động ở vị trí ${index + 1}.`);
+    onQueue(next);
+    if (nextFocus) removeButtons.current.get(nextFocus.id)?.focus();
+    else addButton.current?.focus();
+  }
+
+  function reorder(index: number, direction: number) {
+    const next = [...queue];
+    const destination = index + direction;
+    [next[index], next[destination]] = [next[destination], next[index]];
+    onQueue(next);
+    setAnnouncement(`Đã chuyển ${intentLabels[queue[index].segment.kind].toLocaleLowerCase("vi")} đến vị trí ${destination + 1}.`);
+    // Moving to an edge disables the clicked arrow; keep focus on this item.
+    if (destination === 0 || destination === queue.length - 1) removeButtons.current.get(queue[index].id)?.focus();
+  }
+
+  function loadSample() {
+    const preset = presets[Number(sample)];
+    if (sample === "" || disabled || !preset || queue.length) return;
+    onQueue(preset.segments.map((segment) => ({ id: crypto.randomUUID(), segment,
+      targetLabel: segment.target ? sampleNames[segment.target] : undefined })));
+    setSample("");
+    setAnnouncement(`Đã nạp mẫu gồm ${preset.segments.length} hành động.`);
+  }
+
+  return (
+    <section id="composer" className="panel composer" aria-labelledby="composer-title">
+      <header className="panel-header">
+        <div className="panel-heading"><ListOrdered className="section-icon" size={21} aria-hidden="true" /><h2 id="composer-title" tabIndex={-1}>Soạn lượt</h2></div>
+        <span className="tag neutral">{queue.length.toString().padStart(2, "0")} hành động</span>
+      </header>
+      <div className="composer-body">
+        <p className="helper">Xếp hành động theo thứ tự bạn muốn thực hiện, rồi gửi cả lượt.</p>
+        <form noValidate onSubmit={add}>
+          <fieldset disabled={!canAdd}>
+            <legend className="field-label">Loại hành động</legend>
+            <div className="intent-picker">
+              {kinds.map((item) => {
+                const Icon = actions[item];
+                return <button className="intent-button" type="button" aria-pressed={kind === item} key={item} onClick={() => {
+                  if (kind !== item) { setKind(item); setTarget(""); setText(""); setManual(false); setProblem(""); }
+                }}><Icon size={16} aria-hidden="true" />{intentLabels[item]}</button>;
+              })}
+            </div>
+            {targetAllowed && <div className="form-field">
+              <div className="field-top">
+                <label htmlFor="intent-target" className="field-label">{kind === "open" ? "Cửa" : kind === "move" ? "Nơi đến" : "Nhân vật"}{kind === "say" && <small>Không bắt buộc</small>}</label>
+                <button className="text-button" type="button" onClick={() => { setManual(!manual); setTarget(""); setProblem(""); }}>{manual ? "Chọn trong cảnh" : "Nhập ID"}</button>
+              </div>
+              {manual ? <input id="intent-target" ref={manualField} value={target} onChange={(event) => { setTarget(event.target.value); setProblem(""); }} maxLength={80} required={needsTarget(kind)} autoComplete="off" spellCheck={false} aria-describedby="intent-hint" />
+                : <select id="intent-target" ref={targetField} value={target} onChange={(event) => { setTarget(event.target.value); setProblem(""); }} required={needsTarget(kind)} aria-describedby="intent-hint">
+                  <option value="">{needsTarget(kind) ? (targets.length ? "Chọn đối tượng" : "Không có đối tượng trong cảnh") : "Nói với mọi người trong cảnh"}</option>
+                  {targets.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                </select>}
+              <p id="intent-hint" className="field-hint">{manual ? "Dùng ID nếu đối tượng chỉ xuất hiện sau một hành động đã xếp trước." : "Danh sách lấy từ cảnh đã ghi nhận gần nhất."}</p>
+            </div>}
+            {textAllowed && <div className="form-field">
+              <label htmlFor="intent-text" className="field-label">{kind === "thought" ? "Suy nghĩ riêng" : "Lời nói"}</label>
+              <textarea id="intent-text" ref={textField} value={text} onChange={(event) => { setText(event.target.value); setProblem(""); }} rows={2} maxLength={1600} required
+                placeholder={kind === "thought" ? "Nhập điều nhân vật chỉ nghĩ trong đầu…" : "Nhân vật của bạn sẽ nói gì?"}
+                aria-describedby={kind === "thought" ? "thought-hint" : undefined} />
+              {kind === "thought" && <p id="thought-hint" className="field-hint"><LockKeyhole size={13} aria-hidden="true" /> Không phải lời thoại; không hiện trong chẩn đoán.</p>}
+            </div>}
+            {problem && <p className="inline-error" role="alert">{problem}</p>}
+            <button className="button secondary add-button" type="submit" ref={addButton}><Plus size={17} aria-hidden="true" /> Thêm vào hàng đợi</button>
+            {queue.length === 12 && <p className="field-hint">Mỗi lượt tối đa 12 hành động.</p>}
+          </fieldset>
+        </form>
+        <div className="queue">
+          <div className="field-label queue-heading">Hàng đợi theo thứ tự</div>
+          {queue.length ? <ol className="queue-list" role="list">
+            {queue.map(({ id, segment, targetLabel }, index) => {
+              const Icon = actions[segment.kind];
+              return <li key={id} className="queue-row">
+                <span className="queue-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+                <div className="queue-content">
+                  <span className="queue-intent"><Icon size={15} aria-hidden="true" /> {intentLabels[segment.kind]}{segment.target && <><ArrowRight size={13} aria-hidden="true" />{targetLabel ?? segment.target}</>}</span>
+                  {segment.text && <p>{segment.text}</p>}
+                </div>
+                <div className="queue-controls">
+                  <button type="button" className="icon-button" disabled={disabled || index === 0} aria-label={`Đưa hành động ${index + 1} lên`} onClick={() => reorder(index, -1)}><ArrowUp size={17} aria-hidden="true" /></button>
+                  <button type="button" className="icon-button" disabled={disabled || index === queue.length - 1} aria-label={`Đưa hành động ${index + 1} xuống`} onClick={() => reorder(index, 1)}><ArrowDown size={17} aria-hidden="true" /></button>
+                  <button type="button" className="icon-button danger-button" disabled={disabled} aria-label={`Xóa hành động ${index + 1}`} ref={(node) => {
+                    if (node) removeButtons.current.set(id, node); else removeButtons.current.delete(id);
+                  }} onClick={() => remove(index)}><X size={17} aria-hidden="true" /></button>
+                </div>
+              </li>;
+            })}
+          </ol> : <p className="queue-empty">Chưa có hành động nào trong lượt này.</p>}
+          {queue.length > 0 && !hasPublicIntent && <p className="field-hint">Thêm một hành động ngoài suy nghĩ riêng để gửi lượt.</p>}
+          <p className="sr-only" role="status">{announcement}</p>
+        </div>
+        <div className="composer-footer">
+          {presets.length > 0 ? <div className="preset">
+            <label htmlFor="demo-preset" className="sr-only">Lượt mẫu</label>
+            <select id="demo-preset" value={sample} disabled={disabled || queue.length > 0} onChange={(event) => setSample(event.target.value)}>
+              <option value="">Chọn lượt mẫu</option>
+              {presets.map((preset, index) => <option key={preset.label} value={index}>{preset.label}</option>)}
+            </select>
+            <button type="button" className="button secondary sample-button" disabled={disabled || sample === "" || queue.length > 0} onClick={loadSample}><Sparkles size={15} aria-hidden="true" /> Nạp mẫu</button>
+          </div> : <p className="helper">Mở một phiên để bắt đầu.</p>}
+          <button type="button" className="button primary send-button" disabled={disabled || !hasPublicIntent} onClick={onSend}><Send size={16} aria-hidden="true" /> Gửi lượt</button>
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,394 @@
+import asyncio
+import json
+import traceback
+
+import httpx
+import pytest
+
+from rp_engine.providers import ProviderError, build_provider
+
+_OPENROUTER_KEY = "fake-openrouter-key-for-transport-only"
+_GOOGLE_KEY = "fake-ai-studio-key-for-transport-only"
+_HARNESS_KEY = "fake-harness-key-not-for-this-project"
+_CANDIDATE = {
+    "candidates": [
+        {"npc_id": "mai", "intent": "respond", "evidence_ids": ["evt.1"], "fact_ids": []}
+    ]
+}
+_MESSAGE = {"messages": [{"step_id": "step.1", "speaker_id": "mai", "text": "Xin chào!"}]}
+
+
+@pytest.fixture(autouse=True)
+def config(monkeypatch):
+    for key in (
+        "RP_COGNITION_MODEL",
+        "RP_COGNITION_ROUTE",
+        "RP_COGNITION_OUTPUT",
+        "RP_COGNITION_REASONING",
+        "RP_EXPRESSION_MODEL",
+        "RP_EXPRESSION_OUTPUT",
+        "RP_PROVIDER_TIMEOUT_SECONDS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", _OPENROUTER_KEY)
+    monkeypatch.setenv("GOOGLE_AI_STUDIO_API_KEY", _GOOGLE_KEY)
+    monkeypatch.setenv("GEMINI_API_KEY", _HARNESS_KEY)
+    monkeypatch.setenv("GOOGLE_API_KEY", _HARNESS_KEY)
+
+
+def _call_openrouter_response(message, finish="stop", usage=None):
+    data = {
+        "id": "raw-request-id",
+        "created": 100,
+        "model": "ignored-provider-model",
+        "object": "chat.completion",
+        "choices": [
+            {"index": 0, "finish_reason": finish, "message": {"role": "assistant", **message}}
+        ],
+    }
+    if usage is not None:
+        data["usage"] = usage
+    return data
+
+
+def _call_google_response(steps, status="completed", **kwargs):
+    return {"id": "raw-request-id", "status": status, "steps": steps, **kwargs}
+
+
+def _mock_provider(*, router=None, google=None):
+    # Even a bug that calls the wrong stage cannot escape the in-memory transports.
+    def fail(request):
+        pytest.fail(f"Unexpected provider request: {request.method} {request.url.host}")
+
+    captures = []
+
+    def recording_transport(handler):
+        async def dispatch(request):
+            captures.append(request)
+            response = (handler or fail)(request)
+            return await response if asyncio.iscoroutine(response) else response
+
+        return httpx.MockTransport(dispatch)
+
+    provider = build_provider(
+        "live",
+        openrouter_transport=recording_transport(router),
+        google_transport=recording_transport(google),
+    )
+    return provider, captures
+
+
+def _json(request):
+    return json.loads(request.content)
+
+
+def test_openrouter_structured_json_and_actual_usage():
+    pytest.importorskip("openai")
+    response = _call_openrouter_response(
+        {"content": json.dumps(_CANDIDATE), "reasoning": "DO NOT STORE REASONING"},
+        usage={
+            "prompt_tokens": 10,
+            "completion_tokens": 20,
+            "total_tokens": 30,
+            "cost": 0.012,
+            "completion_tokens_details": {"reasoning_tokens": 7},
+        },
+    )
+    provider, requests = _mock_provider(router=lambda request: httpx.Response(200, json=response))
+    context = {"turn": "Xin chào, Mai!"}
+    result = asyncio.run(provider.cognize(context))
+    assert result.payload == _CANDIDATE
+    assert result.metrics == {
+        "provider": "openrouter",
+        "model": "z-ai/glm-5.3-flash",
+        "mode": "live",
+        "output_mode": "json",
+        "cost": 0.012,
+        "input_tokens": 10,
+        "output_tokens": 20,
+        "total_tokens": 30,
+        "reasoning_tokens": 7,
+        "latency_ms": result.metrics["latency_ms"],
+    }
+    assert "DO NOT STORE" not in repr(result)
+    assert "raw-request-id" not in repr(result)
+    [request] = requests
+    assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+    assert request.headers["Authorization"] == f"Bearer {_OPENROUTER_KEY}"
+    body = _json(request)
+    assert body["model"] == "z-ai/glm-5.3-flash"
+    assert body["provider"] == {"allow_fallbacks": False, "require_parameters": True}
+    assert json.loads(body["messages"][1]["content"]) == context
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["response_format"]["json_schema"]["schema"]["additionalProperties"] is False
+    assert "$ref" not in repr(body["response_format"])
+    assert not {"tools", "tool_choice", "models"}.intersection(body)
+
+
+def test_openrouter_terminal_tool_and_pinned_route(monkeypatch):
+    pytest.importorskip("openai")
+    monkeypatch.setenv("RP_COGNITION_MODEL", "deepseek/deepseek-v4.1-flash-1017")
+    monkeypatch.setenv("RP_COGNITION_ROUTE", "deepseek/turbo")
+    monkeypatch.setenv("RP_COGNITION_OUTPUT", "tool")
+    response = _call_openrouter_response(
+        {
+            "content": "Discard nearby prose.",
+            "tool_calls": [
+                {
+                    "id": "tool-id",
+                    "type": "function",
+                    "function": {
+                        "name": "submit_cognitive_proposal",
+                        "arguments": json.dumps(_CANDIDATE),
+                    },
+                }
+            ],
+        },
+        finish="tool_calls",
+    )
+    provider, requests = _mock_provider(router=lambda request: httpx.Response(200, json=response))
+    result = asyncio.run(provider.cognize({}))
+    assert result.payload == _CANDIDATE
+    assert result.metrics["route"] == "deepseek/turbo"
+    assert result.metrics["cost"] is None
+    [request] = requests
+    body = _json(request)
+    assert body["model"] == "deepseek/deepseek-v4.1-flash-1017"
+    assert body["provider"] == {
+        "allow_fallbacks": False,
+        "require_parameters": True,
+        "only": ["deepseek/turbo"],
+    }
+    assert body["tool_choice"]["function"]["name"] == "submit_cognitive_proposal"
+    assert not {"response_format", "temperature", "models", "reasoning"}.intersection(body)
+    assert "Discard" not in repr(result)
+
+
+@pytest.mark.parametrize(
+    "model,setting,expected",
+    [
+        ("openai/gpt-oss-20b", "low", {"effort": "low", "exclude": True}),
+        ("openai/gpt-oss-120b", "high", {"effort": "high", "exclude": True}),
+        ("deepseek/deepseek-v4.1-flash-1017", "off", {"enabled": False}),
+    ],
+)
+def test_cognition_reasoning_is_opt_in_and_model_specific(monkeypatch, model, setting, expected):
+    pytest.importorskip("openai")
+    monkeypatch.setenv("RP_COGNITION_MODEL", model)
+    monkeypatch.setenv("RP_COGNITION_REASONING", setting)
+    response = _call_openrouter_response({"content": json.dumps(_CANDIDATE)})
+    provider, requests = _mock_provider(router=lambda request: httpx.Response(200, json=response))
+    assert asyncio.run(provider.cognize({})).payload == _CANDIDATE
+    [request] = requests
+    body = _json(request)
+    assert body["reasoning"] == expected
+    assert "temperature" not in body
+
+
+def test_google_structured_json_explicit_key_and_no_thoughts():
+    pytest.importorskip("google.genai")
+    response = _call_google_response(
+        [
+            {"type": "thought", "signature": "aGlkZGVuLXNpZ25hdHVyZQ=="},
+            {"type": "model_output", "content": [{"type": "text", "text": json.dumps(_MESSAGE)}]},
+        ],
+        usage={
+            "total_input_tokens": 5,
+            "total_output_tokens": 6,
+            "total_thought_tokens": 3,
+            "total_tokens": 14,
+        },
+    )
+    provider, requests = _mock_provider(google=lambda request: httpx.Response(200, json=response))
+    result = asyncio.run(provider.express({"steps": ["step.1"]}))
+    assert result.payload == _MESSAGE
+    assert result.metrics["provider"] == "google_ai_studio"
+    assert result.metrics["model"] == "gemma-4-31b-it"
+    assert result.metrics["input_tokens"] == 5
+    assert result.metrics["output_tokens"] == 6
+    assert result.metrics["reasoning_tokens"] == 3
+    assert result.metrics["total_tokens"] == 14
+    assert result.metrics["cost"] is None
+    assert "aGlkZGVu" not in repr(result)
+    [request] = requests
+    assert str(request.url) == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert request.headers["x-goog-api-key"] == _GOOGLE_KEY
+    assert _HARNESS_KEY not in str(request.headers)
+    body = _json(request)
+    assert body["model"] == "gemma-4-31b-it"
+    assert body["store"] is False
+    assert body["response_format"]["mime_type"] == "application/json"
+    assert not {"tools", "previous_interaction_id"}.intersection(body)
+
+
+def test_google_terminal_tool_does_not_submit_tool_results(monkeypatch):
+    pytest.importorskip("google.genai")
+    monkeypatch.setenv("RP_EXPRESSION_MODEL", "gemma-4-26b-a4b-it")
+    monkeypatch.setenv("RP_EXPRESSION_OUTPUT", "tool")
+    response = _call_google_response(
+        [
+            {
+                "type": "function_call",
+                "id": "call-1",
+                "name": "emit_roleplay_turn",
+                "arguments": _MESSAGE,
+            }
+        ],
+        status="requires_action",
+    )
+    provider, requests = _mock_provider(google=lambda request: httpx.Response(200, json=response))
+    result = asyncio.run(provider.express({}))
+    assert result.payload == _MESSAGE
+    assert result.metrics["output_mode"] == "tool"
+    [request] = requests
+    body = _json(request)
+    assert body["model"] == "gemma-4-26b-a4b-it"
+    assert body["tools"][0]["name"] == "emit_roleplay_turn"
+    assert "response_format" not in body
+    assert body["generation_config"]["tool_choice"]["allowed_tools"]["mode"] == "any"
+
+
+@pytest.mark.parametrize(
+    "sdk,stage,handler_arg",
+    [("openai", "cognize", "router"), ("google.genai", "express", "google")],
+)
+@pytest.mark.parametrize(
+    "status,code",
+    [(429, "provider_rate_limited"), (503, "provider_unavailable"), (401, "provider_auth")],
+)
+def test_http_errors_are_safe_and_attempted_once(sdk, stage, handler_arg, status, code, caplog):
+    pytest.importorskip(sdk)
+    raw = f"upstream debug detail {_OPENROUTER_KEY} {_GOOGLE_KEY}"
+    provider, requests = _mock_provider(
+        **{
+            handler_arg: lambda request: httpx.Response(
+                status,
+                json={"error": {"message": raw, "code": status}},
+            )
+        }
+    )
+    context = {"payload": "PRIVATE INPUT"}
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(getattr(provider, stage)(context))
+    error = caught.value
+    assert error.code == code
+    assert error.__context__ is None
+    assert len(requests) == 1
+    public = "".join(traceback.format_exception(error)) + repr(error.metrics) + caplog.text
+    for forbidden in (_OPENROUTER_KEY, _GOOGLE_KEY, "PRIVATE INPUT", "upstream debug detail"):
+        assert forbidden not in public
+    assert _OPENROUTER_KEY not in repr(provider)
+    assert _GOOGLE_KEY not in repr(provider)
+
+
+def test_invalid_contract_does_not_fallback_and_keeps_usage():
+    pytest.importorskip("openai")
+    response = _call_openrouter_response(
+        {"content": json.dumps({"candidates": [], "reasoning": "PRIVATE REASONING"})},
+        usage={"prompt_tokens": 8, "completion_tokens": 3, "total_tokens": 11},
+    )
+    provider, requests = _mock_provider(router=lambda request: httpx.Response(200, json=response))
+    with pytest.raises(ProviderError, match="^provider_invalid_output$") as caught:
+        asyncio.run(provider.cognize({}))
+    assert len(requests) == 1
+    assert caught.value.__context__ is None
+    assert caught.value.metrics["input_tokens"] == 8
+    assert "PRIVATE REASONING" not in repr(caught.value.metrics)
+
+
+@pytest.mark.filterwarnings("ignore:Interaction stopped before completion:UserWarning")
+def test_google_continuation_response_does_not_send_another_request():
+    pytest.importorskip("google.genai")
+    body = _call_google_response([], status="requires_continuation", continuation_token="token")
+    provider, requests = _mock_provider(google=lambda request: httpx.Response(200, json=body))
+    with pytest.raises(ProviderError):
+        asyncio.run(provider.express({}))
+    assert len(requests) == 1
+
+
+def test_deadline_does_not_retry(monkeypatch):
+    pytest.importorskip("openai")
+    monkeypatch.setenv("RP_PROVIDER_TIMEOUT_SECONDS", "0.25")
+
+    async def stalled(request):
+        await asyncio.Event().wait()
+
+    provider, requests = _mock_provider(router=stalled)
+    with pytest.raises(ProviderError, match="^provider_timeout$"):
+        asyncio.run(provider.cognize({}))
+    assert len(requests) == 1
+
+
+def test_missing_explicit_ai_studio_key_does_not_use_ambient_key(monkeypatch):
+    monkeypatch.delenv("GOOGLE_AI_STUDIO_API_KEY")
+    with pytest.raises(ProviderError, match="^provider_missing_credentials$"):
+        build_provider("live")
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("RP_PROVIDER_TIMEOUT_SECONDS", "nan"),
+        ("RP_PROVIDER_TIMEOUT_SECONDS", "0"),
+        ("RP_COGNITION_OUTPUT", "try-everything"),
+        ("RP_COGNITION_REASONING", "off"),
+        ("RP_EXPRESSION_OUTPUT", "text"),
+        ("RP_COGNITION_MODEL", "qwen/qwen4-35b-a3b"),
+        ("RP_EXPRESSION_MODEL", "unknown"),
+        ("RP_COGNITION_ROUTE", "https://untrusted.invalid/"),
+    ],
+)
+def test_invalid_configuration_has_no_value_in_error(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ProviderError, match="^provider_config$"):
+        build_provider("live")
+
+
+def test_stage_system_instructions_enforce_exact_contracts():
+    pytest.importorskip("openai")
+    pytest.importorskip("google.genai")
+    router_resp = _call_openrouter_response({"content": json.dumps(_CANDIDATE)})
+    google_resp = _call_google_response(
+        [{"type": "model_output", "content": [{"type": "text", "text": json.dumps(_MESSAGE)}]}]
+    )
+    provider, requests = _mock_provider(
+        router=lambda _request: httpx.Response(200, json=router_resp),
+        google=lambda _request: httpx.Response(200, json=google_resp),
+    )
+    assert asyncio.run(provider.cognize({"actors": []})).payload == _CANDIDATE
+    assert asyncio.run(provider.express({"steps": []})).payload == _MESSAGE
+    cog_sys = _json(requests[0])["messages"][0]["content"]
+    assert "options" in cog_sys and "after" in cog_sys and "empty candidates" in cog_sys
+    exp_sys = _json(requests[1])["system_instruction"]
+    assert "pronouns" in exp_sys and "forbidden_outcomes" in exp_sys and "empty messages" in exp_sys
+
+
+def test_fenced_json_local_repair_is_strict():
+    pytest.importorskip("openai")
+    pytest.importorskip("google.genai")
+    fenced_cand = f"  ```json\n{json.dumps(_CANDIDATE)}\n```  "
+    fenced_msg = f"```\n{json.dumps(_MESSAGE)}\n```"
+    provider, _ = _mock_provider(
+        router=lambda _request: httpx.Response(
+            200, json=_call_openrouter_response({"content": fenced_cand})
+        ),
+        google=lambda _request: httpx.Response(
+            200,
+            json=_call_google_response(
+                [{"type": "model_output", "content": [{"type": "text", "text": fenced_msg}]}]
+            ),
+        ),
+    )
+    assert asyncio.run(provider.cognize({})).payload == _CANDIDATE
+    assert asyncio.run(provider.express({})).payload == _MESSAGE
+
+    extra_field = f"```json\n{json.dumps({**_CANDIDATE, 'extra': 1})}\n```"
+    prose_wrapped = f"Đây là kết quả:\n```json\n{json.dumps(_CANDIDATE)}\n```"
+    for bad in (extra_field, prose_wrapped):
+        bad_provider, _ = _mock_provider(
+            router=lambda _request, text=bad: httpx.Response(
+                200, json=_call_openrouter_response({"content": text})
+            )
+        )
+        with pytest.raises(ProviderError, match="^provider_invalid_output$"):
+            asyncio.run(bad_provider.cognize({}))

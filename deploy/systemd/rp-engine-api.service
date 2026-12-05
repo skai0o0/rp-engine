@@ -1,0 +1,19 @@
+[Unit]
+Description=RP Engine V0.1 local API
+Wants=network-online.target
+After=local-fs.target network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/rp-engine
+EnvironmentFile=/root/rp-engine/.env
+ExecStart=/root/rp-engine/.venv/bin/python -m uvicorn rp_engine.api:app --host 127.0.0.1 --port 8071 --no-access-log
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

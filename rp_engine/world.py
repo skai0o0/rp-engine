@@ -1,0 +1,575 @@
+"""Deterministic V0.1 world projection (S1) and expression planning (S2).
+
+Only the trusted service should retain snapshots and transcript. A provider gets
+Cognition's scoped evidence or Expression's approved steps, never a snapshot.
+"""
+
+import json
+from copy import deepcopy
+from functools import cache
+from itertools import pairwise
+from pathlib import Path
+from unicodedata import normalize
+
+_INTENTS = ("acknowledge", "explain", "ask", "respond", "decline", "reassure", "listen")
+
+
+class ProposalError(ValueError):
+    """An invalid model proposal; no prospective changes have been made."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+@cache
+def _world() -> dict:
+    path = Path(__file__).with_name("data") / "house.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def initial_state(scenario: str = "golden") -> dict:
+    world = _world()
+    if scenario not in world["scenarios"]:
+        raise ValueError(f"Unknown world scenario: {scenario!r}")
+    state = {
+        "scenario": scenario,
+        "turn": 0,
+        "clock_seconds": world["clock_seconds"],
+        "positions": dict(world["positions"]),
+        "doors": dict(world["scenarios"][scenario]),
+        "relationships": deepcopy(world["relationships"]),
+        "facts": {},
+        "claims": {},
+        "knowledge": {actor: {} for actor in world["positions"]},
+        "memories": deepcopy(world["initial_memories"]),
+        "open_questions": {actor: {} for actor in world["actors"]},
+    }
+    for fact_id, witnesses in world["initial_facts"].items():
+        _record_fact(world, state, fact_id, "initial", witnesses)
+    return state
+
+
+def _exits(world: dict, state: dict, location: str):
+    for edge in world["edges"]:
+        left, right = edge["ends"]
+        if location not in (left, right):
+            continue
+        destination = right if left == location else left
+        door_id = edge.get("door_id")
+        yield destination, door_id, state["doors"][door_id] if door_id else "open"
+
+
+def _passage(world: dict, state: dict, source: str, destination: str) -> str:
+    return next(
+        (status for loc, _, status in _exits(world, state, source) if loc == destination),
+        "unreachable",
+    )
+
+
+def _present(world: dict, state: dict) -> list[str]:
+    user = world["player"]["id"]
+    here = state["positions"][user]
+    return [actor for actor in world["actors"] if state["positions"][actor] == here]
+
+
+def public_scene(state: dict) -> dict:
+    world = _world()
+    here = state["positions"][world["player"]["id"]]
+    seconds = state["clock_seconds"] % 86400
+    return {
+        "location": world["locations"][here]["name"],
+        "exits": [
+            {
+                "id": destination,
+                "label": world["locations"][destination]["name"],
+                "door_id": door,
+                "door_state": status,
+            }
+            for destination, door, status in _exits(world, state, here)
+        ],
+        "nearby": [
+            {"id": actor, "name": world["actors"][actor]["name"]}
+            for actor in _present(world, state)
+        ],
+        "clock": f"{seconds // 3600:02}:{seconds % 3600 // 60:02}:{seconds % 60:02}",
+    }
+
+
+def _fact_view(world: dict, fact_id: str) -> dict:
+    definition = world["fact_catalog"][fact_id]
+    return {"id": fact_id, "text": definition["text"], "truth_status": definition["truth_status"]}
+
+
+def _record_fact(
+    world: dict,
+    state: dict,
+    fact_id: str,
+    source_id: str,
+    witnesses: list[str],
+    *,
+    topic: str | None = None,
+) -> None:
+    definition = world["fact_catalog"][fact_id]
+    is_claim = definition["truth_status"] == "unverified"
+    # Tagged dialogue can only add a report or a record that the tagged act itself occurred.
+    if topic is not None and not is_claim and definition.get("observed_topic") != topic:
+        return
+    records = state["claims"] if is_claim else state["facts"]
+    view = _fact_view(world, fact_id)
+    view.pop("id")
+    records.setdefault(
+        fact_id,
+        {
+            **view,
+            "source_id": source_id,
+            "witnesses": list(witnesses),
+            **({"topic": topic} if topic is not None else {}),
+        },
+    )
+    for actor in witnesses:
+        state["knowledge"][actor].setdefault(
+            fact_id,
+            {
+                "source_id": source_id,
+                "acquisition": "initial"
+                if source_id == "initial"
+                else "heard_claim"
+                if is_claim
+                else "witnessed",
+            },
+        )
+
+
+def _apply_schedule(world: dict, state: dict, previous_seconds: int) -> None:
+    # Autonomous fixture routes happen at the turn boundary, after all speech.
+    for entry in world["schedule"]:
+        actor = entry["npc_id"]
+        if not previous_seconds < entry["at"] <= state["clock_seconds"]:
+            continue
+        route = entry["route"]
+        if state["positions"][actor] != route[0]:
+            continue
+        for source, destination in pairwise(route):
+            if _passage(world, state, source, destination) != "open":
+                break
+            state["positions"][actor] = destination
+
+
+def _normalize_preset_text(text: str) -> str:
+    return " ".join(normalize("NFC", text).split())
+
+
+def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
+    """Run local actions in order, then scope actual events to each eligible NPC.
+
+    Thoughts are skipped before IDs, time, state, evidence or transcript are
+    touched. Speech after failed movement/opening is conservatively considered
+    dependent until an independent look/wait or successful move resets it.
+    """
+    world = _world()
+    next_state = deepcopy(state)
+    next_state["turn"] += 1
+    user = world["player"]["id"]
+    positions = next_state["positions"]
+    events, transcript = [], []
+    evidence = {actor: [] for actor in world["actors"]}
+    blocked_by = None
+
+    def system(text: str) -> None:
+        transcript.append(
+            {"role": "system", "speaker_id": "system", "speaker": "Hệ thống", "text": text}
+        )
+
+    for segment in segments:
+        kind = segment.get("kind")
+        if (
+            not isinstance(kind, str) or kind not in world["durations"]
+        ):  # includes thoughts and unknown types
+            continue
+        target = segment.get("target")
+        here = positions[user]
+        event = {"id": f"e{next_state['turn']}.{len(events) + 1}", "kind": kind, "outcome": "ok"}
+        events.append(event)
+        event_id = event["id"]
+        duration = world["durations"][kind]
+        if kind == "open":
+            door = next(
+                (
+                    (door_id, status)
+                    for _, door_id, status in _exits(world, next_state, here)
+                    if door_id and door_id == target
+                ),
+                None,
+            )
+            if door is None or door[1] == "locked":
+                event["outcome"] = "locked" if door else "unreachable"
+                blocked_by = event_id
+                system("Cửa đang khóa." if door else "Không có cửa đó ở đây.")
+            else:
+                door_id, status = door
+                next_state["doors"][door_id] = "open"
+                blocked_by = None
+                name = world["doors"][door_id]["name"]
+                system(f"{name} đã mở." if status == "open" else f"Bạn mở {name.lower()}.")
+        elif kind == "move":
+            status = _passage(world, next_state, here, target)
+            if status == "open":
+                positions[user] = target
+                blocked_by = None
+                system(f"Bạn đến {world['locations'][target]['name']}.")
+            else:
+                event["outcome"] = status
+                if blocked_by:
+                    event["caused_by"] = blocked_by
+                blocked_by = event_id
+                system(
+                    "Bạn không thể đi qua cửa."
+                    if status != "unreachable"
+                    else "Không có lối đi trực tiếp đến đó."
+                )
+        elif kind == "invite":
+            actor = world["actors"].get(target) if isinstance(target, str) else None
+            remote = positions.get(target) if actor else None
+            if not actor or (
+                remote != here and _passage(world, next_state, here, remote) != "open"
+            ):
+                event["outcome"] = "unreachable"
+                system("Không thể mời người đó từ đây.")
+            else:
+                event["outcome"] = "accepted" if actor["accepts_invites"] else "declined"
+                if actor["accepts_invites"]:
+                    positions[target] = here
+                evidence[target].append({**event, "target": target})
+                action = "nhận lời mời" if actor["accepts_invites"] else "từ chối lời mời"
+                system(f"{actor['name']} {action}.")
+        elif kind == "say":
+            text = segment.get("text")
+            if blocked_by:
+                event.update(outcome="blocked", caused_by=blocked_by)
+                continue
+            if not isinstance(text, str) or not text.strip():
+                event["outcome"] = "empty"
+                continue
+            witnesses = _present(world, next_state)
+            if target is not None and target not in witnesses:
+                event["outcome"] = "unreachable"
+                system("Người được gọi không có mặt.")
+                continue
+            transcript.append(
+                {
+                    "role": "user",
+                    "speaker_id": user,
+                    "speaker": world["player"]["name"],
+                    "text": text,
+                }
+            )
+            topic = segment.get("topic")
+            topic_rule = world["topics"].get(topic) if isinstance(topic, str) else None
+            # A client topic is only a hint; apply authored semantics to the preset line itself.
+            if (
+                topic_rule is None
+                or topic_rule["target"] != target
+                or _normalize_preset_text(topic_rule["text"]) != _normalize_preset_text(text)
+            ):
+                topic, topic_rule = None, {}
+            for fact_id in topic_rule.get("records", []):
+                _record_fact(world, next_state, fact_id, event_id, [user, *witnesses], topic=topic)
+            for actor, changes in topic_rule.get("adjust", {}).items():
+                if actor in witnesses:
+                    relationship = next_state["relationships"][actor]
+                    for field, adjustment in changes.items():
+                        relationship[field] = round(
+                            min(1.0, max(0.0, relationship[field] + adjustment)), 2
+                        )
+            duration = topic_rule.get("duration", duration)
+            for actor in witnesses:
+                scoped = {**event, "text": text, "direct": target in (None, actor)}
+                if topic is not None:
+                    scoped["topic"] = topic
+                evidence[actor].append(scoped)
+        elif kind in ("look", "wait"):
+            blocked_by = None
+            system("Bạn quan sát xung quanh." if kind == "look" else "Bạn đợi một lúc.")
+        next_state["clock_seconds"] += duration
+
+    _apply_schedule(world, next_state, state["clock_seconds"])
+    actors, options = _scope(world, next_state, evidence)
+    context = {"events": events, "actors": actors}
+    next_state["_turn"] = {"options": options, "transcript": transcript}
+    return next_state, context
+
+
+def _matches(room_event: dict, reaction: dict, knowledge: dict) -> bool:
+    return (
+        room_event.get("topic") == reaction["topic"]
+        and (not reaction.get("direct") or room_event["direct"])
+        and reaction.get("requires_unknown") not in knowledge
+        and all(fact_id in knowledge for fact_id in reaction.get("fact_ids", []))
+    )
+
+
+def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
+    user = world["player"]["id"]
+    opts = {}
+    for npc_id, items in evidence.items():
+        visible = state["positions"][npc_id] == state["positions"][user]
+        per_actor = []
+        for item in reversed(items):
+            if item["kind"] == "invite":
+                if item["outcome"] == "declined" or visible:
+                    declined = item["outcome"] == "declined"
+                    per_actor.append(
+                        {
+                            "intent": "decline" if declined else "acknowledge",
+                            "evidence_id": item["id"],
+                            "priority": 0,
+                            "cue": "Từ chối lời mời; không đi theo."
+                            if declined
+                            else "Xác nhận đã nhận lời mời.",
+                            "forbidden_outcomes": [
+                                "accept_invitation" if declined else "decline_invitation"
+                            ],
+                        }
+                    )
+                continue
+            if not visible:
+                continue
+            matching = [
+                r
+                for r in world["reactions"]
+                if r["npc_id"] == npc_id and _matches(item, r, state["knowledge"][npc_id])
+            ]
+            if matching:
+                per_actor.extend({**rule, "evidence_id": item["id"]} for rule in matching)
+            elif item["direct"]:
+                # No automatic semantic lookup or authority for arbitrary speech.
+                heard = {
+                    "event_id": item["id"],
+                    "speaker_id": user,
+                    "text": item["text"] if len(item["text"]) <= 400 else item["text"][:399] + "…",
+                }
+                per_actor.extend(
+                    {"intent": intent, "evidence_id": item["id"], "heard_speech": heard}
+                    for intent in (
+                        "respond",
+                        "acknowledge",
+                        "ask",
+                        "explain",
+                        "reassure",
+                        "listen",
+                        "decline",
+                    )
+                )
+        if per_actor:
+            opts[npc_id] = per_actor
+
+    for npc_id, per_actor in list(opts.items()):
+        supported = []
+        for option in per_actor:
+            after = option.get("after")
+            if not after or any(
+                _supports(other, option) for other in opts.get(after["npc_id"], [])
+            ):
+                supported.append(option)
+        if supported:
+            opts[npc_id] = sorted(supported, key=lambda option: -option.get("priority", 1))
+        else:
+            del opts[npc_id]
+
+    actors = []
+    for npc_id, per_actor in opts.items():
+        fact_ids = sorted(
+            {fact_id for option in per_actor for fact_id in option.get("fact_ids", [])}
+        )
+        actors.append(
+            {
+                "npc_id": npc_id,
+                "name": world["actors"][npc_id]["name"],
+                "evidence": evidence[npc_id],
+                "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
+                "options": [
+                    {
+                        "intent": option["intent"],
+                        "evidence_ids": [option["evidence_id"]],
+                        "fact_ids": list(option.get("fact_ids", [])),
+                        **(
+                            {"after": {key: option["after"][key] for key in ("npc_id", "intent")}}
+                            if option.get("after")
+                            else {}
+                        ),
+                    }
+                    for option in per_actor
+                ],
+            }
+        )
+    return actors, deepcopy(opts)
+
+
+def _supports(prerequisite: dict, option: dict) -> bool:
+    after = option["after"]
+    return (
+        prerequisite["intent"] == after["intent"]
+        and prerequisite.get("topic") == after["topic"]
+        and prerequisite["evidence_id"] == option["evidence_id"]
+    )
+
+
+def mock_proposal(context: dict) -> dict:
+    """Choose each actor's highest-ranked local option, using only scoped context."""
+    candidates = []
+    for actor in context["actors"]:
+        if not actor["options"]:
+            continue
+        option = actor["options"][0]
+        candidates.append(
+            {
+                "npc_id": actor["npc_id"],
+                "intent": option["intent"],
+                "evidence_ids": list(option["evidence_ids"]),
+                "fact_ids": list(option["fact_ids"]),
+            }
+        )
+    return {"candidates": candidates}
+
+
+def _select(proposal: dict, options: dict) -> list[tuple[str, dict]]:
+    selected = {}
+    candidates = proposal.get("candidates") if isinstance(proposal, dict) else None
+    if not isinstance(candidates, list):
+        raise ProposalError("invalid_proposal")
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise ProposalError("invalid_proposal")
+        actor = candidate.get("npc_id")
+        if not isinstance(actor, str) or actor not in options:
+            raise ProposalError("unknown_speaker")
+        if actor in selected:
+            raise ProposalError("duplicate_speaker")
+        intent = candidate.get("intent")
+        if intent not in _INTENTS:
+            raise ProposalError("invalid_intent")
+        evidence_ids = candidate.get("evidence_ids")
+        fact_ids = candidate.get("fact_ids")
+        if not isinstance(evidence_ids, list) or not all(
+            isinstance(ref, str) for ref in evidence_ids
+        ):
+            raise ProposalError("invalid_evidence")
+        if not isinstance(fact_ids, list) or not all(isinstance(ref, str) for ref in fact_ids):
+            raise ProposalError("invalid_fact")
+        if (
+            not evidence_ids
+            or len(set(evidence_ids)) != len(evidence_ids)
+            or not set(evidence_ids) <= {option["evidence_id"] for option in options[actor]}
+        ):
+            raise ProposalError("invalid_evidence")
+        matching = [
+            option
+            for option in options[actor]
+            if option["intent"] == intent and option["evidence_id"] in evidence_ids
+        ]
+        if not matching:
+            raise ProposalError("invalid_intent")
+        if len(set(fact_ids)) != len(fact_ids):
+            raise ProposalError("invalid_fact")
+        match = next(
+            (option for option in matching if set(fact_ids) == set(option.get("fact_ids", []))),
+            None,
+        )
+        if match is None:
+            raise ProposalError("invalid_fact")
+        selected[actor] = match
+
+    # Dependencies, not proposal order, determine which public speaker goes first.
+    result, completed = [], set()
+    pending = sorted(selected, key=lambda actor: (-selected[actor].get("priority", 1), actor))
+    while pending:
+        for actor in pending:
+            option = selected[actor]
+            after = option.get("after")
+            if after:
+                prerequisite = selected.get(after["npc_id"])
+                if not prerequisite or not _supports(prerequisite, option):
+                    raise ProposalError("missing_prerequisite")
+                if after["npc_id"] not in completed:
+                    continue
+            pending.remove(actor)
+            completed.add(actor)
+            result.append((actor, option))
+            break
+        else:
+            raise ProposalError("cyclic_prerequisite")
+    return result
+
+
+def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dict]:
+    """Validate the proposal against S1 authority; determine prospective S2.
+
+    The provider-facing context is not an authorization source. Its options can
+    be edited or redacted without expanding what S1 will let a speaker do.
+    """
+    world = _world()
+    turn = projected.get("_turn")
+    if turn is None:
+        raise ValueError("plan_turn requires a projected turn")
+    selected = _select(proposal, turn["options"])
+    state = deepcopy(projected)
+    del state["_turn"]
+    user = world["player"]["id"]
+    steps = []
+    for npc_id, option in selected:
+        actor = world["actors"][npc_id]
+        intent = option["intent"]
+        audience = [user, *(actor_id for actor_id in _present(world, state) if actor_id != npc_id)]
+        if npc_id not in _present(
+            world, state
+        ):  # an adjacent refusal is directed only to the inviter
+            audience = [user]
+        addressee = option.get("address", user)
+        self_term, other_term = actor["pronouns"].get(addressee, actor["pronouns"]["default"])
+        step_id = f"s{state['turn']}.{len(steps) + 1}"
+        fact_ids = option.get("fact_ids", [])
+        step = {
+            "step_id": step_id,
+            "speaker_id": npc_id,
+            "speaker": actor["name"],
+            "intent": intent,
+            "voice": actor["voice"],
+            "audience_ids": audience,
+            "pronouns": {"target_id": addressee, "self_term": self_term, "other_term": other_term},
+            "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
+        }
+        for key in ("cue", "forbidden_outcomes", "heard_speech"):
+            if key in option:
+                step[key] = deepcopy(option[key])
+        if question := option.get("open_question"):
+            state["open_questions"][npc_id][question["id"]] = {
+                "text": question["text"],
+                "status": "open",
+            }
+        if disclosure := option.get("disclosure"):
+            step["disclosure"] = disclosure
+            if terms := option.get("disclosure_terms"):
+                step["disclosure_terms"] = list(terms)
+            for fact_id in fact_ids:
+                for listener in audience:
+                    state["knowledge"][listener].setdefault(
+                        fact_id,
+                        {
+                            "source_id": step_id,
+                            "speaker_id": npc_id,
+                            "acquisition": "heard_directly",
+                            "confidence": 0.95,
+                        },
+                    )
+            if memory_id := option.get("remember_as"):
+                state["memories"].setdefault(
+                    memory_id, {"source_id": step_id, "witnesses": [*audience, npc_id]}
+                )
+            if question_id := option.get("resolve_question"):
+                questions = state["open_questions"][addressee]
+                questions[question_id]["status"] = "resolved"
+                followup = option["followup_question"]
+                questions[followup["id"]] = {"text": followup["text"], "status": "open"}
+        steps.append(step)
+    return state, {"steps": steps, "transcript": deepcopy(turn["transcript"])}
