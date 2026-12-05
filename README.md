@@ -1,8 +1,13 @@
-# RP Engine V0.5
+# RP Engine V0.6
 
-Vertical slice nhập vai tiếng Việt, local-first: tích hợp Level 8 Advanced Context Control (ACC), Level 7 Cognitive Knowledge & Interpretation Engine (`120` bản ghi ngữ dụng Việt `vi-VN`), đa thế giới, vật phẩm/túi đồ, Action Resolution (NPC Agency), Hybrid Memory RAG (`FTS5 + Semantic/RRF`), Living World DES, Context Budget `L0–L4`, Quản lý phiên & 3 chế độ Retry. [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md) · [Lộ trình & Simulation Tests](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md).
+Vertical slice nhập vai tiếng Việt, local-first hoàn chỉnh (Level 1–9): Dual Presentation (`Adventure Mode` `#10151E` ↔ `Story Reading Mode` `#211814`), 3-tier Visibility Resolver (`Player` / `Author` / `Debug`), Bản đồ vị trí tương tác, Đồ thị quan hệ & Nhật ký mục tiêu/ký ức, Creator Studio (`World/Character Editor` + `char-v2`/`world-v2` Importer + Model Profiles Viewer), Level 8 ACC, Level 7 Cognitive Knowledge (`120` bản ghi `vi-VN`), Hybrid RAG và Living World DES. [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md) · [Lộ trình](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md).
 
 ## Tính năng qua các phiên bản
+
+### V0.6 (Level 9: Client Presentation & Creator Studio)
+- **Dual Presentation (`Adventure` ↔ `Story`) & 3-tier Visibility (`presentation.py`):** chuyển mượt giữa bảng điều khiển thám hiểm `#10151E` và chế độ đọc tiểu thuyết `#211814` với `0` API call; backend lọc chặt dữ liệu ở `player` / `author` / `debug` (`GET /api/v1/sessions/{id}/presentation?scope=...`).
+- **Tương tác thế giới & Hành động gợi ý (`world-views.tsx`):** Bản đồ SVG nối phòng bấm di chuyển qua engine (không teleport), Đồ thị quan hệ, Quest Checklist, Memory Album và gợi ý hành động `0` LLM call, cùng tùy chọn TTS trình duyệt & Portrait fallback.
+- **Creator Studio (`creator-studio.tsx`, `worlds.py`):** tạo, xuất/xóa thế giới riêng vào thư mục cục bộ (`POST/DELETE /api/v1/worlds`, `RP_CUSTOM_WORLDS_DIR`), nhập `char-v2`/`world-v2` JSON, đổi tên phiên (`POST /sessions/{id}/rename`), và xem Model Profiles (`GET /api/v1/models/profiles`, không lộ API key).
 
 ### V0.5 (Level 8: Advanced Context Control — ACC)
 - **Unified Injection Registry & Presets (`acc.py`, `data/acc/presets.json`):** hợp nhất Lorebook, Author's Note, Style, Example Dialogue theo 3 mức (`automatic` mặc định tắt, `advanced`, `expert`), kiểm tra an toàn chống code execution/ReDoS và phân tách trust boundary `untrusted_data` (`allow_core_prompt_override: false`).

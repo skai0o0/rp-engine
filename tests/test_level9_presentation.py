@@ -1,0 +1,461 @@
+"""Level 9 Client Presentation & Creator Studio acceptance tests (docs/10)."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from rp_engine.api import create_app
+from rp_engine.presentation import qualitative_relationship_label, sanitize_asset_url
+
+
+def _client(tmp_path, monkeypatch):
+    monkeypatch.setenv("RP_CUSTOM_WORLDS_DIR", str(tmp_path / "custom_worlds"))
+    return TestClient(
+        create_app(tmp_path / "level9.sqlite3", mode="mock"),
+        base_url="http://localhost",
+    )
+
+
+def _submit_and_wait(c: TestClient, session: dict, req_id: str, payload: dict) -> tuple[dict, dict]:
+    sid = session["id"]
+    resp = c.post(
+        f"/api/v1/sessions/{sid}/turns",
+        json={
+            "client_request_id": req_id,
+            "expected_state_version": session["version"],
+            "branch_id": session["branch_id"],
+            **payload,
+        },
+    )
+    assert resp.status_code == 202, resp.text
+    gid = resp.json()["id"]
+    stream = c.get(f"/api/v1/sessions/{sid}/generations/{gid}/stream")
+    assert stream.status_code == 200
+    gen = c.get(f"/api/v1/sessions/{sid}/generations/{gid}").json()
+    updated = c.get(f"/api/v1/sessions/{sid}").json()
+    return gen, updated
+
+
+def test_01_visibility_resolver_player_author_debug_isolation(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        s0 = c.post("/api/v1/sessions", json={"scenario": "golden"}).json()
+        sid = s0["id"]
+
+        player_v0 = c.get(f"/api/v1/sessions/{sid}/presentation?scope=player").json()
+        assert player_v0["scope"] == "player"
+        assert player_v0["debug"] is None
+
+        nodes_by_id = {n["id"]: n for n in player_v0["world_map"]["nodes"]}
+        assert set(nodes_by_id) == {"living_room", "kitchen", "hallway"}
+        assert "private_room" not in nodes_by_id
+        assert nodes_by_id["kitchen"]["occupants"] == []
+
+        chars_v0 = {ch["id"]: ch for ch in player_v0["characters"]}
+        assert chars_v0["alice"]["presence"] == "in_scene"
+        assert chars_v0["alice"]["location"] == "Phòng khách"
+        assert chars_v0["alice"]["relationship_label"] == "Thân thiện"
+        assert "relationships" not in chars_v0["alice"]
+        assert "goals" not in chars_v0["alice"]
+
+        for remote_id in ("bella", "celine"):
+            assert chars_v0[remote_id]["presence"] == "away"
+            assert chars_v0[remote_id]["location"] is None
+            assert chars_v0[remote_id]["location_id"] is None
+            assert chars_v0[remote_id]["status"] == "unknown"
+            assert chars_v0[remote_id]["relationship_label"] == "Chưa rõ gần đây"
+            assert "relationships" not in chars_v0[remote_id]
+            assert "goals" not in chars_v0[remote_id]
+
+        graph_targets = {e["target"] for e in player_v0["relationships_graph"]["edges"]}
+        assert graph_targets == {"alice"}
+        assert all("metrics" not in e for e in player_v0["relationships_graph"]["edges"])
+        assert [q["owner_id"] for q in player_v0["quests"]] == ["alice"]
+        assert player_v0["memories"] == []
+
+        insp_player = c.get(f"/api/v1/sessions/{sid}/inspector?scope=player").json()
+        insp_chars = {ch["id"]: ch for ch in insp_player["characters"]}
+        assert insp_chars["bella"]["location"] == "Không rõ"
+        assert insp_chars["bella"]["beliefs"] == []
+        assert insp_chars["alice"]["knowledge"] == []
+        assert insp_chars["alice"]["relationships"] == {}
+
+        # Advance 1 turn so debug telemetry exists, then verify author vs debug scopes.
+        gen, _ = _submit_and_wait(
+            c,
+            s0,
+            "v9-vis-1",
+            {
+                "segments": [
+                    {
+                        "kind": "say",
+                        "target": "alice",
+                        "topic": "ask_about_bella",
+                        "text": "Bella hôm nay thế nào rồi?",
+                    }
+                ]
+            },
+        )
+        assert gen["status"] == "committed"
+
+        author_v1 = c.get(f"/api/v1/sessions/{sid}/presentation?scope=author").json()
+        assert author_v1["scope"] == "author"
+        assert author_v1["debug"] is None
+        author_nodes = {n["id"] for n in author_v1["world_map"]["nodes"]}
+        assert "private_room" in author_nodes
+        author_chars = {ch["id"]: ch for ch in author_v1["characters"]}
+        assert isinstance(author_chars["bella"]["relationships"], dict)
+        assert author_chars["bella"]["goals"]
+        assert len(author_v1["memories"]) >= 1
+
+        debug_v1 = c.get(f"/api/v1/sessions/{sid}/presentation?scope=debug").json()
+        assert debug_v1["scope"] == "debug"
+        assert isinstance(debug_v1["debug"], dict)
+        assert "last_decision" in debug_v1["debug"]
+        assert "last_knowledge" in debug_v1["debug"]
+        assert "last_metrics" in debug_v1["debug"]
+
+
+def test_02_creator_studio_create_play_export_delete_custom_world(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        assert c.delete("/api/v1/worlds/house").status_code == 403
+        assert c.delete("/api/v1/worlds/nonexistent_world_xyz").status_code == 404
+
+        protected_post = c.post(
+            "/api/v1/worlds",
+            json={
+                "id": "house",
+                "name": "Override",
+                "locations": {"room_a": {"name": "Phòng A"}},
+                "positions": {"user": "room_a", "npc": "room_a"},
+                "actors": {"npc": {"name": "NPC", "voice": "Nhẹ"}},
+            },
+        )
+        assert protected_post.status_code == 403, protected_post.text
+        assert protected_post.json()["detail"]["code"] == "builtin_world_protected"
+
+        bad_world = c.post(
+            "/api/v1/worlds",
+            json={
+                "id": "broken",
+                "name": "Broken",
+                "locations": {},
+                "positions": {},
+                "actors": {},
+            },
+        )
+        assert bad_world.status_code == 422
+        assert bad_world.json()["detail"]["code"] == "invalid_world_pack"
+
+        created = c.post(
+            "/api/v1/worlds",
+            json={
+                "id": "tea_garden",
+                "name": "Vườn trà chiều",
+                "default_genre": "romance_slice_of_life",
+                "scenario_id": "tea_garden_intro",
+                "scenario_label": "Chiều trà thơm",
+                "locations": {
+                    "patio": {"name": "Hiên trà"},
+                    "tea_room": {"name": "Phòng pha trà"},
+                },
+                "edges": [{"ends": ["patio", "tea_room"]}],
+                "positions": {"user": "patio", "lan": "patio"},
+                "actors": {
+                    "lan": {
+                        "name": "Lan",
+                        "voice": "Nhẹ nhàng, điềm tĩnh.",
+                        "avatar_url": "https://example.com/lan.png",
+                    }
+                },
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["world"]["id"] == "tea_garden"
+
+        listed = {w["id"]: w for w in c.get("/api/v1/worlds").json()["worlds"]}
+        assert "tea_garden" in listed
+        assert listed["tea_garden"]["builtin"] is False
+        assert listed["tea_garden"]["default_genre"] == "romance_slice_of_life"
+
+        sess_resp = c.post(
+            "/api/v1/sessions",
+            json={"world_id": "tea_garden", "scenario": "tea_garden_intro"},
+        )
+        assert sess_resp.status_code == 201, sess_resp.text
+        sess = sess_resp.json()
+        assert sess["world_id"] == "tea_garden"
+        assert sess["genre"] == "romance_slice_of_life"
+
+        gen, _ = _submit_and_wait(
+            c,
+            sess,
+            "tea-turn-1",
+            {"raw_text": '"Hôm nay trà có vị gì thế Lan?"'},
+        )
+        assert gen["status"] == "committed" and gen["api_calls"] == 2
+
+        exported = c.get("/api/v1/worlds/tea_garden/export")
+        assert exported.status_code == 200
+        assert exported.json()["id"] == "tea_garden"
+        assert "lan" in exported.json()["actors"]
+
+        c.delete(f"/api/v1/sessions/{sess['id']}")
+        deleted = c.delete("/api/v1/worlds/tea_garden")
+        assert deleted.status_code == 200
+        assert deleted.json() == {"deleted": True, "id": "tea_garden"}
+        assert "tea_garden" not in {w["id"] for w in c.get("/api/v1/worlds").json()["worlds"]}
+
+
+def test_03_char_v2_and_world_v2_importer(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        char_resp = c.post(
+            "/api/v1/worlds/import",
+            json={
+                "payload": {
+                    "id": "mai_card",
+                    "character_name": "Mai",
+                    "voice": "Thẳng thắn, ấm áp.",
+                    "boundaries": ["Không bịa đặt thông tin"],
+                    "goal": "Hoàn thành bản thảo sách",
+                }
+            },
+        )
+        assert char_resp.status_code == 201, char_resp.text
+        char_world = char_resp.json()["world"]
+        assert char_world["id"] == "card_mai_card"
+        char_scenario = next(iter(char_world["scenarios"]))
+
+        s_char = c.post(
+            "/api/v1/sessions",
+            json={"world_id": char_world["id"], "scenario": char_scenario},
+        )
+        assert s_char.status_code == 201, s_char.text
+        pres_char = c.get(
+            f"/api/v1/sessions/{s_char.json()['id']}/presentation?scope=player"
+        ).json()
+        assert [ch["name"] for ch in pres_char["characters"]] == ["Mai"]
+
+        world_v2_resp = c.post(
+            "/api/v1/worlds/import",
+            json={
+                "payload": {
+                    "world_id": "dorm_v2",
+                    "world_name": "Ký túc xá V2",
+                    "genre": "drama",
+                    "rooms": [
+                        {"id": "lobby", "name": "Sảnh KTX"},
+                        {"id": "room_304", "name": "Phòng 304"},
+                    ],
+                    "characters": [
+                        {"id": "an", "name": "An", "location": "lobby", "voice": "Bình tĩnh"}
+                    ],
+                }
+            },
+        )
+        assert world_v2_resp.status_code == 201, world_v2_resp.text
+        v2_world = world_v2_resp.json()["world"]
+        assert v2_world["id"] == "dorm_v2"
+        v2_scenario = next(iter(v2_world["scenarios"]))
+
+        s_v2 = c.post(
+            "/api/v1/sessions",
+            json={"world_id": "dorm_v2", "scenario": v2_scenario},
+        )
+        assert s_v2.status_code == 201, s_v2.text
+        pres_v2 = c.get(f"/api/v1/sessions/{s_v2.json()['id']}/presentation?scope=player").json()
+        assert {n["id"] for n in pres_v2["world_map"]["nodes"]} == {"lobby", "room_304"}
+
+        bad_import = c.post("/api/v1/worlds/import", json={"payload": {"broken": True}})
+        assert bad_import.status_code == 422
+        assert bad_import.json()["detail"]["code"] == "invalid_world_pack"
+
+
+def test_04_model_profiles_endpoint_hides_api_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-canary-openrouter-999")
+    monkeypatch.setenv("GOOGLE_AI_STUDIO_API_KEY", "AIzaSyCanaryGoogleKey888")
+    with _client(tmp_path, monkeypatch) as c:
+        configured = c.get("/api/v1/models/profiles")
+        assert configured.status_code == 200
+        assert "sk-or-v1" not in configured.text
+        assert "AIzaSy" not in configured.text
+        assert "Canary" not in configured.text and "canary" not in configured.text
+
+        payload = configured.json()
+        assert payload["cognition"]["api_key_configured"] is True
+        assert payload["expression"]["api_key_configured"] is True
+        assert payload["cognition"]["models"]
+        assert payload["expression"]["models"]
+        assert payload["cognition"]["reasoning_support"]
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_AI_STUDIO_API_KEY", raising=False)
+    with _client(tmp_path, monkeypatch) as c2:
+        unconfigured = c2.get("/api/v1/models/profiles").json()
+        assert unconfigured["cognition"]["api_key_configured"] is False
+        assert unconfigured["expression"]["api_key_configured"] is False
+
+
+def test_05_session_rename_and_branch_map_journal_consistency(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as c:
+        s0 = c.post("/api/v1/sessions", json={"scenario": "golden"}).json()
+        sid = s0["id"]
+        assert s0["title"] == ""
+
+        renamed = c.post(
+            f"/api/v1/sessions/{sid}/rename",
+            json={"title": "Đêm mưa ở nhà chung"},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["title"] == "Đêm mưa ở nhà chung"
+        sessions = {item["id"]: item for item in c.get("/api/v1/sessions").json()["sessions"]}
+        assert sessions[sid]["title"] == "Đêm mưa ở nhà chung"
+
+        pres0 = c.get(f"/api/v1/sessions/{sid}/presentation?scope=player").json()
+        assert pres0["title"] == "Đêm mưa ở nhà chung"
+        assert pres0["chapter"]["number"] == 1
+        assert pres0["world_map"]["current_location_id"] == "living_room"
+        branch_main = s0["branch_id"]
+
+        # Turn 1 stays in living_room, Turn 2 moves to kitchen, Turn 3 talks to Bella -> Chapter 2.
+        g1, s1 = _submit_and_wait(
+            c,
+            s0,
+            "branch-t1",
+            {"segments": [{"kind": "say", "target": "alice", "text": "Bella đang làm gì thế?"}]},
+        )
+        assert g1["status"] == "committed"
+
+        g2, s2 = _submit_and_wait(
+            c,
+            s1,
+            "branch-t2",
+            {
+                "segments": [
+                    {"kind": "open", "target": "kitchen_door"},
+                    {"kind": "move", "target": "kitchen"},
+                    {"kind": "say", "target": "bella", "topic": "greet", "text": "Chào Bella."},
+                ]
+            },
+        )
+        assert g2["status"] == "committed"
+
+        g3, s3 = _submit_and_wait(
+            c,
+            s2,
+            "branch-t3",
+            {"segments": [{"kind": "say", "target": "bella", "text": "Cậu ổn chứ?"}]},
+        )
+        assert g3["status"] == "committed"
+
+        pres_ch2 = c.get(f"/api/v1/sessions/{sid}/presentation?scope=player").json()
+        assert pres_ch2["chapter"]["number"] == 2
+        assert pres_ch2["world_map"]["current_location_id"] == "kitchen"
+        chars_ch2 = {ch["id"]: ch for ch in pres_ch2["characters"]}
+        assert chars_ch2["bella"]["presence"] == "in_scene"
+        assert chars_ch2["alice"]["presence"] == "away"
+
+        # Retrying Turn 1 forks back to living_room & Chapter 1 cleanly.
+        retry = c.post(
+            f"/api/v1/sessions/{sid}/generations/{g1['id']}/retry",
+            json={
+                "client_request_id": "branch-retry",
+                "expected_state_version": s3["version"],
+                "branch_id": s3["branch_id"],
+            },
+        )
+        assert retry.status_code == 202, retry.text
+        retry_gid = retry.json()["id"]
+        assert c.get(f"/api/v1/sessions/{sid}/generations/{retry_gid}/stream").status_code == 200
+        branched = c.get(f"/api/v1/sessions/{sid}").json()
+        assert branched["branch_id"] != branch_main
+        pres_branch = c.get(f"/api/v1/sessions/{sid}/presentation?scope=player").json()
+        assert pres_branch["branch_id"] == branched["branch_id"]
+        assert pres_branch["chapter"]["number"] == 1
+        assert pres_branch["world_map"]["current_location_id"] == "living_room"
+        assert {ch["id"]: ch for ch in pres_branch["characters"]}["alice"]["presence"] == "in_scene"
+
+        # Switching back to Main restores kitchen occupancy & Chapter 2.
+        switched = c.post(
+            f"/api/v1/sessions/{sid}/branches/switch",
+            json={
+                "branch_id": branch_main,
+                "expected_branch_id": branched["branch_id"],
+                "expected_state_version": branched["version"],
+            },
+        )
+        assert switched.status_code == 200
+        pres_back = c.get(f"/api/v1/sessions/{sid}/presentation?scope=player").json()
+        assert pres_back["branch_id"] == branch_main
+        assert pres_back["world_map"]["current_location_id"] == "kitchen"
+        assert pres_back["chapter"]["number"] == 2
+
+
+def test_06_asset_url_sanitization_and_fallback(tmp_path, monkeypatch):
+    assert (
+        sanitize_asset_url("https://cdn.example.com/alice.png")
+        == "https://cdn.example.com/alice.png"
+    )
+    assert sanitize_asset_url("/assets/alice.png") == "/assets/alice.png"
+    for unsafe in (
+        None,
+        "",
+        "   ",
+        "http://localhost:3071/avatar.jpg",
+        "javascript:alert(1)",
+        "JAVASCRIPT:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "data:image/png;base64,iVBORw0KGgo=",
+        "vbscript:msgbox(1)",
+        "//evil.example.com/x.png",
+        "file:///etc/passwd",
+    ):
+        assert sanitize_asset_url(unsafe) is None
+
+    assert qualitative_relationship_label({"trust": 0.85, "anger": 0.0}) == "Thân thiện"
+    assert qualitative_relationship_label({"trust": 0.4, "anger": 0.75}) == "Đang căng thẳng"
+
+    with _client(tmp_path, monkeypatch) as c:
+        created = c.post(
+            "/api/v1/worlds",
+            json={
+                "id": "avatar_test",
+                "name": "Kiểm thử ảnh",
+                "scenario_id": "avatar_test_intro",
+                "locations": {"hall": {"name": "Sảnh"}},
+                "edges": [],
+                "positions": {"user": "hall", "safe_npc": "hall", "xss_npc": "hall"},
+                "assets": {
+                    "portraits": {
+                        "safe_npc": "https://cdn.example.com/linh.png",
+                        "xss_npc": "javascript:alert(1)",
+                    }
+                },
+                "actors": {
+                    "safe_npc": {
+                        "name": "Linh",
+                        "voice": "Nhẹ.",
+                    },
+                    "xss_npc": {
+                        "name": "Quân",
+                        "voice": "Gọn.",
+                    },
+                },
+            },
+        )
+        assert created.status_code == 201, created.text
+        sess = c.post(
+            "/api/v1/sessions",
+            json={"world_id": "avatar_test", "scenario": "avatar_test_intro"},
+        ).json()
+        pres = c.get(f"/api/v1/sessions/{sess['id']}/presentation?scope=player").json()
+        chars = {ch["id"]: ch for ch in pres["characters"]}
+        assert chars["safe_npc"]["avatar"] == {
+            "url": "https://cdn.example.com/linh.png",
+            "fallback": "initials",
+            "initial": "L",
+        }
+        assert chars["xss_npc"]["avatar"] == {
+            "url": None,
+            "fallback": "initials",
+            "initial": "Q",
+        }

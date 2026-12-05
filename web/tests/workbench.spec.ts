@@ -237,3 +237,85 @@ test("level 8 acc configuration, local prompt preview, and mobile reflow", async
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
 });
+
+test("dual presentation adventure and story mode switch without engine mutation and HUD toggle", async ({ page }) => {
+  await open(page, "golden");
+  await sample(page, 0);
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+
+  const root = page.locator(".workbench-root");
+  await expect(root).toHaveAttribute("data-presentation", "adventure");
+
+  let turnOrSwitchCalls = 0;
+  page.on("request", (req) => {
+    if (req.url().includes("/turns") || req.url().includes("/switch")) turnOrSwitchCalls += 1;
+  });
+
+  await page.getByRole("button", { name: "Story", exact: true }).click();
+  await expect(root).toHaveAttribute("data-presentation", "story");
+  await expect(page.getByLabel("Tiêu đề chương truyện")).toContainText("CHƯƠNG 1");
+  await expect(metrics(page).getByText("v1", { exact: true })).toBeVisible();
+  expect(turnOrSwitchCalls).toBe(0);
+
+  await page.getByRole("button", { name: "HUD Mục tiêu", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Quan hệ & Nhật ký" }).getByText("Mục tiêu & Nhiệm vụ")).toHaveCount(0);
+  await page.getByRole("button", { name: "HUD Mục tiêu", exact: true }).click();
+  await page.getByRole("button", { name: "Adventure", exact: true }).click();
+  await expect(root).toHaveAttribute("data-presentation", "adventure");
+});
+
+test("interactive location map respects locked doors and 3-tier visibility hides remote NPCs in player scope", async ({ page }) => {
+  await open(page, "locked");
+  const mapPanel = page.getByRole("region", { name: "Bản đồ vị trí" });
+  const inspectorPanel = page.getByRole("region", { name: "Live Inspector" });
+
+  // Switch to Player scope -> hidden rooms & remote NPCs are not exposed.
+  await inspectorPanel.getByRole("button", { name: "Người chơi", exact: true }).click();
+  await expect(mapPanel.getByText("3 phòng", { exact: true })).toBeVisible();
+  await expect(mapPanel.getByText("Bella")).toHaveCount(0);
+
+  // Clicking locked kitchen sends engine turn without teleporting.
+  await mapPanel.getByRole("button", { name: /Nhà bếp/ }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
+
+  // Switch to Author scope -> reveals full relationship metrics and all rooms.
+  await inspectorPanel.getByRole("button", { name: "Tác giả", exact: true }).click();
+  await expect(mapPanel.getByText("4 phòng", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Quan hệ & Nhật ký" }).getByText(/tin 0\.40/)).toBeVisible();
+});
+
+test("creator studio model profile viewer, create/play/delete custom world, and responsive layout", async ({ page }) => {
+  await open(page, "golden");
+  await page.getByRole("button", { name: "Creator Studio" }).click();
+  const studio = page.locator("dialog.studio-dialog");
+  await expect(studio).toBeVisible();
+
+  await studio.getByRole("tab", { name: "Cấu hình Model" }).click();
+  await expect(studio.getByText("z-ai/glm-5.3-flash", { exact: true }).first()).toBeVisible();
+  await expect(studio.getByText("gemma-4-31b-it", { exact: true }).first()).toBeVisible();
+
+  await studio.getByRole("tab", { name: "Tạo thế giới" }).click();
+  await studio.getByLabel("Mã thế giới (ID)").fill("tea_e2e_world");
+  await studio.getByLabel("Tên thế giới").fill("Quán trà E2E");
+  await studio.getByRole("button", { name: "Lưu & Thêm thế giới" }).click();
+  await expect(studio.getByText(/Đã lưu thế giới/)).toBeVisible();
+
+  await studio.getByRole("button", { name: "Chơi ngay" }).first().click();
+  await expect(scene(page).getByRole("heading", { name: "Hiên gỗ" })).toBeVisible();
+
+  await page.getByRole("button", { name: /Hỏi Mai/ }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+
+  // Clean up created custom world inside Studio.
+  await page.getByRole("button", { name: "Creator Studio" }).click();
+  await studio.getByRole("button", { name: "Xóa thế giới Quán trà E2E" }).click();
+  await studio.getByRole("button", { name: "Đóng" }).click();
+  await expect(studio).toBeHidden();
+
+  for (const width of [320, 375, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});

@@ -28,13 +28,15 @@ const errors = new Set([
   "unknown_genre",
   "invalid_acc_entry",
   "acc_cognition_invalidated",
+  "builtin_world_protected",
+  "invalid_world_pack",
 ]);
 
 function match(parts: string[], method: string) {
   const [resource, session, area, name, action] = parts;
   if (parts.length === 1) {
     if (method === "GET") return resource === "health" || resource === "worlds" || resource === "sessions";
-    if (method === "POST") return resource === "sessions";
+    if (method === "POST") return resource === "sessions" || resource === "worlds";
     return false;
   }
   if (parts.length === 2 && method === "GET" && resource === "knowledge" && session === "status") {
@@ -42,6 +44,15 @@ function match(parts: string[], method: string) {
   }
   if (parts.length === 2 && method === "GET" && resource === "acc" && session === "presets") {
     return true;
+  }
+  if (parts.length === 2 && method === "GET" && resource === "models" && session === "profiles") {
+    return true;
+  }
+  if (resource === "worlds") {
+    if (parts.length === 2 && method === "POST" && session === "import") return true;
+    if (parts.length === 2 && method === "DELETE" && id.test(session)) return true;
+    if (parts.length === 3 && method === "GET" && id.test(session) && area === "export") return true;
+    return false;
   }
   if (resource !== "sessions") return false;
   if (parts.length === 2) {
@@ -52,7 +63,8 @@ function match(parts: string[], method: string) {
   if (!id.test(session)) return false;
   if (method === "GET") {
     return (
-      (parts.length === 3 && (area === "inspector" || area === "export" || area === "acc")) ||
+      (parts.length === 3 &&
+        (area === "inspector" || area === "export" || area === "acc" || area === "presentation")) ||
       (area === "generations" &&
         id.test(name) &&
         (parts.length === 4 || (parts.length === 5 && action === "stream")))
@@ -60,7 +72,8 @@ function match(parts: string[], method: string) {
   }
   if (method === "POST") {
     return (
-      (parts.length === 3 && (area === "turns" || area === "genre" || area === "acc")) ||
+      (parts.length === 3 &&
+        (area === "turns" || area === "genre" || area === "acc" || area === "rename")) ||
       (parts.length === 4 && area === "acc" && name === "preview") ||
       (parts.length === 4 && area === "branches" && name === "switch") ||
       (parts.length === 5 && area === "generations" && id.test(name) && action === "retry")
@@ -147,6 +160,10 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
     }
     const backend = new URL(process.env.RP_BACKEND_URL || "http://127.0.0.1:8000");
     const url = new URL(`/api/v1/${path.map(encodeURIComponent).join("/")}`, backend);
+    const scope = request.nextUrl.searchParams.get("scope");
+    if (scope && /^(player|author|debug)$/.test(scope)) {
+      url.searchParams.set("scope", scope);
+    }
     const upstream = await fetch(url, {
       method: request.method,
       headers: stream

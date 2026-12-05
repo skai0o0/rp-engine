@@ -4,8 +4,9 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -24,10 +25,14 @@ from .contracts import (
     RetryRequest,
     SessionCreate,
     SessionImportRequest,
+    SessionRenameRequest,
     SwitchRequest,
     TurnRequest,
+    WorldCreateRequest,
+    WorldImportRequest,
 )
 from .knowledge import get_knowledge_status, is_valid_genre
+from .presentation import build_presentation_view
 from .service import (
     Backend,
     MockBackend,
@@ -39,7 +44,14 @@ from .service import (
 )
 from .store import Store, StoreError
 from .world import initial_state
-from .worlds import list_worlds, resolve_world_for_scenario
+from .worlds import (
+    delete_custom_world,
+    export_world_pack,
+    import_world_or_card,
+    list_worlds,
+    resolve_world_for_scenario,
+    save_custom_world,
+)
 
 SAFE_JSON = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 LOCAL_ORIGINS = {
@@ -90,7 +102,7 @@ def create_app(
         finally:
             await app.state.service.close()
 
-    app = FastAPI(title="RP Engine", version="0.5.0", lifespan=lifespan)
+    app = FastAPI(title="RP Engine", version="0.6.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.middleware("http")
@@ -156,9 +168,68 @@ def create_app(
     async def read_acc_presets():
         return {"presets": load_acc_presets()}
 
+    @app.get(router + "/models/profiles")
+    async def read_model_profiles():
+        from .providers import _COGNITION_MODELS, _COGNITION_REASONING, _EXPRESSION_MODELS
+
+        return {
+            "mode": app.state.mode,
+            "cognition": {
+                "active_model": os.getenv("RP_COGNITION_MODEL", _COGNITION_MODELS[0]).strip(),
+                "reasoning": os.getenv("RP_COGNITION_REASONING", "auto").strip().lower(),
+                "output_mode": os.getenv("RP_COGNITION_OUTPUT", "json").strip().lower(),
+                "models": list(_COGNITION_MODELS),
+                "reasoning_support": {k: sorted(v) for k, v in _COGNITION_REASONING.items()},
+                "api_key_configured": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
+            },
+            "expression": {
+                "active_model": os.getenv("RP_EXPRESSION_MODEL", _EXPRESSION_MODELS[0]).strip(),
+                "output_mode": os.getenv("RP_EXPRESSION_OUTPUT", "json").strip().lower(),
+                "models": list(_EXPRESSION_MODELS),
+                "api_key_configured": bool(os.getenv("GOOGLE_AI_STUDIO_API_KEY", "").strip()),
+            },
+        }
+
     @app.get(router + "/worlds")
     async def read_worlds():
         return {"worlds": list_worlds()}
+
+    @app.post(router + "/worlds", status_code=201)
+    async def create_custom_world(body: WorldCreateRequest):
+        try:
+            saved = save_custom_world(body.model_dump())
+        except PermissionError:
+            return error_response("builtin_world_protected", 403)
+        except (ValueError, TypeError):
+            return error_response("invalid_world_pack", 422)
+        return {"world": saved}
+
+    @app.post(router + "/worlds/import", status_code=201)
+    async def import_custom_world(body: WorldImportRequest):
+        try:
+            saved = import_world_or_card(body.payload)
+        except PermissionError:
+            return error_response("builtin_world_protected", 403)
+        except (ValueError, TypeError):
+            return error_response("invalid_world_pack", 422)
+        return {"world": saved}
+
+    @app.get(router + "/worlds/{world_id}/export")
+    async def export_world(world_id: str):
+        try:
+            return export_world_pack(world_id)
+        except ValueError:
+            return error_response("unknown_world", 404)
+
+    @app.delete(router + "/worlds/{world_id}")
+    async def remove_custom_world(world_id: str):
+        try:
+            delete_custom_world(world_id)
+        except PermissionError:
+            return error_response("builtin_world_protected", 403)
+        except (FileNotFoundError, ValueError):
+            return error_response("unknown_world", 404)
+        return {"deleted": True, "id": world_id}
 
     @app.get(router + "/sessions")
     async def read_sessions():
@@ -200,8 +271,20 @@ def create_app(
         return app.state.service.store.export_session(session_id)
 
     @app.get(router + "/sessions/{session_id}/inspector")
-    async def read_inspector(session_id: str):
-        return public_inspector(app.state.service.store.inspector(session_id))
+    async def read_inspector(
+        session_id: str, scope: Literal["player", "author", "debug"] = Query("debug")
+    ):
+        return public_inspector(app.state.service.store.inspector(session_id), scope=scope)
+
+    @app.get(router + "/sessions/{session_id}/presentation")
+    async def read_presentation(
+        session_id: str, scope: Literal["player", "author", "debug"] = Query("player")
+    ):
+        return build_presentation_view(app.state.service.store.session(session_id), scope=scope)
+
+    @app.post(router + "/sessions/{session_id}/rename")
+    async def rename_active_session(session_id: str, body: SessionRenameRequest):
+        return public_session(app.state.service.store.rename_session(session_id, body.title))
 
     @app.post(router + "/sessions/{session_id}/turns", status_code=202)
     async def new_turn(session_id: str, body: TurnRequest):

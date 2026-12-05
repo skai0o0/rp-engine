@@ -90,6 +90,31 @@ class AccPreviewRequest(Contract):
     view_scope: Literal["player", "debug"] = "debug"
 
 
+class SessionRenameRequest(Contract):
+    title: ShortText
+
+
+class WorldCreateRequest(Contract):
+    id: Key
+    name: ShortText
+    default_genre: Key = "slice_of_life"
+    scenario_id: Key = "default"
+    scenario_label: ShortText = "Kịch bản mặc định"
+    locations: dict
+    edges: list[dict] = Field(default_factory=list)
+    doors: dict = Field(default_factory=dict)
+    items: dict = Field(default_factory=dict)
+    positions: dict
+    actors: dict
+    relationships: dict = Field(default_factory=dict)
+    world_truths: dict = Field(default_factory=dict)
+    assets: dict = Field(default_factory=dict)
+
+
+class WorldImportRequest(Contract):
+    payload: dict
+
+
 class SessionImportRequest(Contract):
     scenario: Key = "golden"
     world_id: Key | None = None

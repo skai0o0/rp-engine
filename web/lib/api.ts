@@ -44,7 +44,116 @@ export type TurnHistoryItem = {
 export type WorldInfo = {
   id: string;
   name: string;
+  builtin?: boolean;
+  default_genre?: string;
   scenarios: { id: string; label: string }[];
+};
+export type PresentationMode = "adventure" | "story";
+export type VisibilityScope = "player" | "author" | "debug";
+export type WorldMapNode = {
+  id: string;
+  name: string;
+  current: boolean;
+  discovered: boolean;
+  occupants: { id: string; name: string }[];
+};
+export type WorldMapEdge = {
+  from: string;
+  to: string;
+  door_id: string | null;
+  door_name: string | null;
+  door_state: string;
+};
+export type PresentationCharacter = {
+  id: string;
+  name: string;
+  presence: "in_scene" | "away";
+  location: string | null;
+  location_id: string | null;
+  status: string;
+  activity: string | null;
+  relationship_label: string;
+  relationship_mood?: string;
+  relationships?: Record<string, number>;
+  avatar: { url: string | null; fallback: string; initial: string };
+};
+export type SuggestedAction = {
+  id: string;
+  label: string;
+  segment: Segment;
+};
+export type PresentationView = {
+  session_id: string;
+  title: string;
+  scope: VisibilityScope;
+  world_id: string;
+  world_name: string;
+  scenario: string;
+  genre: string;
+  branch_id: string;
+  version: number;
+  chapter: { number: number; title: string; location: string; clock: string };
+  scene: Scene;
+  world_map: { current_location_id: string; nodes: WorldMapNode[]; edges: WorldMapEdge[] };
+  characters: PresentationCharacter[];
+  relationships_graph: {
+    nodes: { id: string; name: string }[];
+    edges: {
+      source: string;
+      target: string;
+      target_name: string;
+      label: string;
+      metrics?: Record<string, number>;
+    }[];
+  };
+  quests: { id: string; owner_id: string; owner_name: string; text: string; status: string; priority?: number }[];
+  memories: { id: string; turn: number; content: string; recall_strength: number }[];
+  inventory: Actor[];
+  room_items: Actor[];
+  suggested_actions: SuggestedAction[];
+  debug: Record<string, unknown> | null;
+};
+export type ModelProfiles = {
+  mode: Mode;
+  cognition: {
+    active_model: string;
+    reasoning: string;
+    output_mode: string;
+    models: string[];
+    reasoning_support: Record<string, string[]>;
+    api_key_configured: boolean;
+  };
+  expression: {
+    active_model: string;
+    output_mode: string;
+    models: string[];
+    api_key_configured: boolean;
+  };
+};
+export type WorldCreatePayload = {
+  id: string;
+  name: string;
+  default_genre: string;
+  scenario_id: string;
+  scenario_label: string;
+  locations: Record<string, { name: string }>;
+  edges: { ends: [string, string]; door_id?: string }[];
+  doors: Record<string, { name: string }>;
+  items: Record<string, { name: string; location: string; unlocks?: string }>;
+  positions: Record<string, string>;
+  actors: Record<
+    string,
+    {
+      name: string;
+      voice: string;
+      accepts_invites: boolean;
+      pronouns: Record<string, [string, string]>;
+      personality: Record<string, number>;
+      boundaries: string[];
+      initial_goals?: { id: string; text: string; status: string }[];
+    }
+  >;
+  assets?: { portraits?: Record<string, string> };
 };
 export type GenreInfo = {
   id: string;
@@ -121,6 +230,7 @@ export type AccPreview = {
 export type SessionSummary = {
   id: string;
   scenario: string;
+  title?: string;
   world_id: string;
   branch_id: string;
   version: number;
@@ -139,6 +249,7 @@ export type Generation = {
 export type Session = {
   id: string;
   scenario: Scenario;
+  title?: string;
   world_id?: string;
   genre?: string;
   acc?: { enabled: boolean; mode: AccMode; profile_version: number; entry_count: number };
@@ -246,6 +357,8 @@ const safeErrors: Record<string, string> = {
   unknown_genre: "Thể loại đã chọn không hợp lệ.",
   invalid_acc_entry: "Cấu hình ACC / Lorebook không hợp lệ hoặc chứa cú pháp không an toàn.",
   acc_cognition_invalidated: "Cấu hình Cognition ACC đã thay đổi; cần dùng chế độ Toàn lượt (S0) để thử lại.",
+  builtin_world_protected: "Không thể chỉnh sửa hoặc xóa thế giới tích hợp sẵn.",
+  invalid_world_pack: "Dữ liệu thế giới hoặc thẻ nhân vật chưa hợp lệ.",
   backend_unavailable: "Không kết nối được với RP Engine. Kiểm tra backend rồi thử lại.",
 };
 
@@ -413,7 +526,15 @@ export const api = {
     requestJson<KnowledgeStatus>("knowledge/status", { signal }),
   accPresets: (signal?: AbortSignal) =>
     requestJson<{ presets: AccPreset[] }>("acc/presets", { signal }),
+  modelProfiles: (signal?: AbortSignal) => requestJson<ModelProfiles>("models/profiles", { signal }),
   worlds: (signal?: AbortSignal) => requestJson<{ worlds: WorldInfo[] }>("worlds", { signal }),
+  createWorld: (body: WorldCreatePayload) =>
+    requestJson<{ world: Record<string, unknown> }>("worlds", { body }),
+  importWorld: (payload: Record<string, unknown>) =>
+    requestJson<{ world: Record<string, unknown> }>("worlds/import", { body: { payload } }),
+  exportWorld: (id: string) => requestJson<Record<string, unknown>>(`worlds/${encodeURIComponent(id)}/export`),
+  deleteWorld: (id: string) =>
+    requestJson<{ deleted: boolean; id: string }>(`worlds/${encodeURIComponent(id)}`, { method: "DELETE" }),
   sessions: (signal?: AbortSignal) =>
     requestJson<{ sessions: SessionSummary[] }>("sessions", { signal }),
   create: (scenario: Scenario, worldId?: string) =>
@@ -427,8 +548,17 @@ export const api = {
     requestJson<Session>("sessions/import", { body: payload }).then(parseSession),
   session: (id: string, signal?: AbortSignal) =>
     requestJson<Session>(sessionPath(id), { signal }).then(parseSession),
-  inspector: (id: string, signal?: AbortSignal) =>
-    requestJson<InspectorData>(`${sessionPath(id)}/inspector`, { signal }),
+  renameSession: (id: string, title: string) =>
+    requestJson<Session>(`${sessionPath(id)}/rename`, { body: { title } }).then(parseSession),
+  inspector: (id: string, scope: VisibilityScope = "debug", signal?: AbortSignal) =>
+    requestJson<InspectorData>(`${sessionPath(id)}/inspector?scope=${encodeURIComponent(scope)}`, {
+      signal,
+    }),
+  presentation: (id: string, scope: VisibilityScope = "player", signal?: AbortSignal) =>
+    requestJson<PresentationView>(
+      `${sessionPath(id)}/presentation?scope=${encodeURIComponent(scope)}`,
+      { signal }
+    ),
   turn: (id: string, body: TurnRequest) =>
     requestJson(`${sessionPath(id)}/turns`, { body }).then(parseGeneration),
   retry: (id: string, gen: string, body: RetryRequest) =>

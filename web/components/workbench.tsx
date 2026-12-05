@@ -1,6 +1,6 @@
 "use client";
 
-import { Braces, CircleAlert, Plus, RefreshCw } from "lucide-react";
+import { Braces, CircleAlert, Plus, RefreshCw, Sparkles, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
@@ -15,17 +15,27 @@ import {
   type InspectorData,
   type KnowledgeStatus,
   type Mode,
+  type ModelProfiles,
+  type PresentationMode,
+  type PresentationView,
   type RetryMode,
   type RetryRequest,
   type Scenario,
+  type Segment,
   type Session,
   type SessionSummary,
   type TurnRequest,
+  type VisibilityScope,
+  type WorldCreatePayload,
   type WorldInfo,
 } from "../lib/api";
 import { scenarios } from "../lib/copy";
 import { Composer, type QueueItem } from "./composer";
+import { CreatorStudioDialog } from "./creator-studio";
 import { Inspector, Timeline } from "./panels";
+import { SuggestedActionsBar } from "./world-views";
+
+const PRESENTATION_STORAGE_KEY = "rp-workbench-presentation";
 
 const STORAGE_KEY = "rp-workbench-session";
 const sessionId = /^[\w-]{1,128}$/;
@@ -69,6 +79,12 @@ export function Workbench() {
   const [knowledgeStatus, setKnowledgeStatus] = useState<KnowledgeStatus | null>(null);
   const [accPresets, setAccPresets] = useState<AccPreset[]>([]);
   const [accPreview, setAccPreview] = useState<AccPreview | null>(null);
+  const [presentationMode, setPresentationMode] = useState<PresentationMode>("adventure");
+  const [showHud, setShowHud] = useState(true);
+  const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [presentation, setPresentation] = useState<PresentationView | null>(null);
+  const [modelProfiles, setModelProfiles] = useState<ModelProfiles | null>(null);
   const [sessionsList, setSessionsList] = useState<SessionSummary[]>([]);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [watch, setWatch] = useState<Watch | null>(null);
@@ -85,7 +101,7 @@ export function Workbench() {
   const [uncertain, setUncertain] = useState<Attempt | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [inspector, setInspector] = useState<InspectorData | null>(null);
-  const [inspectorScope, setInspectorScope] = useState<"debug" | "player">("debug");
+  const [inspectorScope, setInspectorScope] = useState<VisibilityScope>("debug");
   const [clearFreeSignal, setClearFreeSignal] = useState(0);
   const actionLock = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -130,6 +146,12 @@ export function Workbench() {
   }, []);
 
   useEffect(() => {
+    try {
+      const savedMode = localStorage.getItem(PRESENTATION_STORAGE_KEY);
+      if (savedMode === "adventure" || savedMode === "story") setPresentationMode(savedMode);
+    } catch {
+      /* Storage optional. */
+    }
     const controller = new AbortController();
     void checkHealth(controller.signal);
     void api
@@ -148,6 +170,12 @@ export function Workbench() {
       .accPresets(controller.signal)
       .then((res) => {
         if (!controller.signal.aborted && res.presets.length) setAccPresets(res.presets);
+      })
+      .catch(() => {});
+    void api
+      .modelProfiles(controller.signal)
+      .then((profiles) => {
+        if (!controller.signal.aborted) setModelProfiles(profiles);
       })
       .catch(() => {});
     void refreshSessionsList(controller.signal);
@@ -266,13 +294,25 @@ export function Workbench() {
   }, [apply, watch]);
 
   useEffect(() => {
-    if (!session || inspectorScope !== "debug") {
+    if (!session) {
+      setPresentation(null);
       setInspector(null);
       return;
     }
     const controller = new AbortController();
     void api
-      .inspector(session.id, controller.signal)
+      .presentation(session.id, inspectorScope, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setPresentation(data);
+      })
+      .catch(() => {});
+
+    if (inspectorScope === "player") {
+      setInspector(null);
+      return () => controller.abort();
+    }
+    void api
+      .inspector(session.id, inspectorScope, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) setInspector(data);
       })
@@ -454,12 +494,72 @@ export function Workbench() {
     try {
       const result = await api.previewAcc(session.id, {
         ...(draftText?.trim() ? { draft_text: draftText.trim() } : {}),
-        view_scope: inspectorScope,
+        view_scope: inspectorScope === "player" ? "player" : "debug",
       });
       setAccPreview(result);
     } catch (error) {
       setProblem(errorCopy(error));
     }
+  }
+  function switchPresentation(nextMode: PresentationMode) {
+    setPresentationMode(nextMode);
+    try {
+      localStorage.setItem(PRESENTATION_STORAGE_KEY, nextMode);
+    } catch {
+      /* Storage optional. */
+    }
+  }
+  async function refreshWorldsList() {
+    const res = await api.worlds();
+    if (res.worlds.length) setWorlds(res.worlds);
+  }
+  async function createCustomWorld(payload: WorldCreatePayload) {
+    await api.createWorld(payload);
+    await refreshWorldsList();
+  }
+  async function importCustomWorld(payload: Record<string, unknown>) {
+    await api.importWorld(payload);
+    await refreshWorldsList();
+  }
+  async function removeCustomWorld(worldId: string) {
+    await api.deleteWorld(worldId);
+    await refreshWorldsList();
+  }
+  function selectCustomWorld(worldId: string, scenarioId: string) {
+    if (writesLocked) return;
+    run("Đang mở thế giới…", async () => {
+      const fresh = await api.create(scenarioId, worldId);
+      setQueue([]);
+      apply(fresh);
+      void checkHealth();
+    });
+  }
+  function renameCurrentSession(title: string) {
+    if (!session || writesLocked || !title.trim()) return;
+    run("Đang đổi tên phiên…", async () => {
+      const fresh = await api.renameSession(session.id, title.trim());
+      apply(fresh);
+    });
+  }
+  function sendQuickSegments(segments: Segment[]) {
+    if (writesLocked || !session || !segments.length) return;
+    post({
+      kind: "turn",
+      sid: session.id,
+      body: {
+        client_request_id: crypto.randomUUID(),
+        expected_state_version: session.version,
+        branch_id: session.branch_id,
+        segments,
+      },
+    });
+  }
+  function handleMapNavigate(destinationId: string, doorId: string | null, doorState: string | null) {
+    const segments: Segment[] = [
+      ...(doorId && doorState !== "open" ? [{ kind: "open" as const, target: doorId }] : []),
+      { kind: "move" as const, target: destinationId },
+    ];
+    sendQuickSegments(segments);
   }
   async function reconcile(id: string) {
     try {
@@ -565,7 +665,7 @@ export function Workbench() {
           ? "Mất kết nối"
           : "Đang kết nối";
   return (
-    <>
+    <div className="workbench-root" data-presentation={presentationMode}>
       <a href="#workbench-title" className="skip-link">
         Đến bàn nhập vai
       </a>
@@ -578,15 +678,64 @@ export function Workbench() {
             <span>
               RP <strong>Workbench</strong>
             </span>
-            <span className="build-version">V0.5</span>
+            <span className="build-version">V0.6</span>
           </div>
-          <span
-            className={`tag connection ${mode === "offline" ? "danger" : mode ? "green" : "neutral"}`}
-            role="status"
-          >
-            <span className="dot" aria-hidden="true" />
-            {modeCopy}
-          </span>
+          <div className="masthead-controls">
+            <div className="mode-tabs" role="group" aria-label="Chế độ hiển thị">
+              <button
+                type="button"
+                className={`tab-pill${presentationMode === "adventure" ? " active" : ""}`}
+                aria-pressed={presentationMode === "adventure"}
+                onClick={() => switchPresentation("adventure")}
+              >
+                Adventure
+              </button>
+              <button
+                type="button"
+                className={`tab-pill${presentationMode === "story" ? " active" : ""}`}
+                aria-pressed={presentationMode === "story"}
+                onClick={() => switchPresentation("story")}
+              >
+                Story
+              </button>
+            </div>
+            <button
+              type="button"
+              className={`tab-pill${showHud ? " active" : ""}`}
+              aria-pressed={showHud}
+              onClick={() => setShowHud((prev) => !prev)}
+            >
+              HUD Mục tiêu
+            </button>
+            <button
+              type="button"
+              className={`tab-pill${ttsEnabled ? " active" : ""}`}
+              aria-pressed={ttsEnabled}
+              onClick={() => setTtsEnabled((prev) => !prev)}
+            >
+              <Volume2 size={13} aria-hidden="true" /> Giọng đọc
+            </button>
+            <button
+              type="button"
+              className="tab-pill"
+              onClick={() => {
+                setStudioOpen(true);
+                void api
+                  .modelProfiles()
+                  .then(setModelProfiles)
+                  .catch(() => {});
+              }}
+            >
+              <Sparkles size={13} aria-hidden="true" /> Creator Studio
+            </button>
+            <span
+              className={`tag connection ${mode === "offline" ? "danger" : mode ? "green" : "neutral"}`}
+              role="status"
+            >
+              <span className="dot" aria-hidden="true" />
+              {modeCopy}
+            </span>
+          </div>
         </div>
       </header>
       <main className="shell workbench">
@@ -696,12 +845,22 @@ export function Workbench() {
           <div className="story-column">
             <Timeline
               session={session}
+              presentationMode={presentationMode}
+              presentation={presentation}
+              ttsEnabled={ttsEnabled}
               generation={generation}
               tracking={pending}
               polling={polling}
               locked={writesLocked || Boolean(queue.length)}
               onRetry={retry}
             />
+            {session && presentation && (
+              <SuggestedActionsBar
+                actions={presentation.suggested_actions}
+                disabled={writesLocked}
+                onPick={(act) => sendQuickSegments([act.segment])}
+              />
+            )}
             <Composer
               key={`${session?.id}:${session?.branch_id}`}
               session={session}
@@ -715,6 +874,8 @@ export function Workbench() {
           </div>
           <Inspector
             session={session}
+            presentation={presentation}
+            showHud={showHud}
             sessionsList={sessionsList}
             generation={generation}
             inspector={inspector}
@@ -729,16 +890,28 @@ export function Workbench() {
             locked={writesLocked}
             onSwitch={requestSwitch}
             onSelectSession={selectSavedSession}
+            onRenameSession={renameCurrentSession}
             onDeleteSession={removeSavedSession}
             onExportSession={exportCurrentSession}
             onImportSession={importSavedSession}
+            onMapNavigate={handleMapNavigate}
           />
         </div>
         <footer className="workspace-footer">
-          <span>RP Engine / Workbench V0.5</span>
+          <span>RP Engine / Workbench V0.6</span>
           <span>Chỉ sử dụng trong môi trường riêng.</span>
         </footer>
       </main>
+      <CreatorStudioDialog
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        worlds={worlds}
+        modelProfiles={modelProfiles}
+        onCreateWorld={createCustomWorld}
+        onImportWorld={importCustomWorld}
+        onDeleteWorld={removeCustomWorld}
+        onSelectCustomWorld={selectCustomWorld}
+      />
       <dialog
         ref={dialog}
         className="confirm-dialog"
@@ -776,6 +949,6 @@ export function Workbench() {
           </button>
         </div>
       </dialog>
-    </>
+    </div>
   );
 }

@@ -15,10 +15,12 @@ import {
   MapPin,
   Radio,
   ShieldCheck,
+  Sparkles,
   Trash2,
   TriangleAlert,
   Upload,
   UsersRound,
+  Volume2,
 } from "lucide-react";
 import { useEffect, useRef, useState, type UIEvent } from "react";
 import type {
@@ -30,11 +32,19 @@ import type {
   Generation,
   GenreInfo,
   InspectorData,
+  PresentationMode,
+  PresentationView,
   RetryMode,
   Session,
   SessionSummary,
+  VisibilityScope,
 } from "../lib/api";
 import { scenarios, stageCopy, stageIndex, stages } from "../lib/copy";
+import {
+  CharacterPortrait,
+  LocationMapPanel,
+  RelationshipAndJournalPanel,
+} from "./world-views";
 
 const failureLabels: Record<string, string> = {
   timeout: "Lượt xử lý quá thời gian cho phép.",
@@ -80,8 +90,23 @@ function Avatar({ speaker, id }: { speaker: string; id: string }) {
   );
 }
 
+function speakVi(text: string) {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "vi-VN";
+    window.speechSynthesis.speak(utter);
+  } catch {
+    /* Optional browser TTS fails silently when unsupported. */
+  }
+}
+
 export function Timeline({
   session,
+  presentationMode,
+  presentation,
+  ttsEnabled,
   generation,
   tracking,
   polling,
@@ -89,6 +114,9 @@ export function Timeline({
   onRetry,
 }: {
   session: Session | null;
+  presentationMode: PresentationMode;
+  presentation: PresentationView | null;
+  ttsEnabled: boolean;
   generation: Generation | null;
   tracking: boolean;
   polling: boolean;
@@ -149,6 +177,17 @@ export function Timeline({
         </div>
         <span className="tag neutral">{messages.length.toString().padStart(2, "0")} mục</span>
       </header>
+      {presentationMode === "story" && session && (
+        <div className="story-chapter" aria-label="Tiêu đề chương truyện">
+          <span className="story-chapter-num">
+            CHƯƠNG {presentation?.chapter.number ?? 1}
+          </span>
+          <span className="story-chapter-title">
+            {presentation?.chapter.title ?? session.scenario} · {session.scene.location} ·{" "}
+            {session.scene.clock}
+          </span>
+        </div>
+      )}
       <div
         ref={viewport}
         className="timeline-scroll"
@@ -179,10 +218,30 @@ export function Timeline({
                       <MapPin size={15} aria-hidden="true" />
                     </span>
                   ) : (
-                    <Avatar speaker={speaker} id={message.speaker_id} />
+                    <CharacterPortrait
+                      url={
+                        presentation?.characters.find((c) => c.id === message.speaker_id)?.avatar
+                          ?.url ?? null
+                      }
+                      initial={speaker.trim()[0]?.toLocaleUpperCase("vi") || "·"}
+                      name={speaker}
+                      id={message.speaker_id}
+                    />
                   )}
                   <div className="message-content">
-                    <p className="message-name">{heading}</p>
+                    <div className="field-top">
+                      <p className="message-name">{heading}</p>
+                      {ttsEnabled && message.kind === "npc" && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          aria-label={`Đọc thoại ${speaker}`}
+                          onClick={() => speakVi(message.text)}
+                        >
+                          <Volume2 size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
                     <p className="message-text">{message.text}</p>
                   </div>
                 </li>
@@ -363,6 +422,8 @@ function StageMetricsRow({ label, data }: { label: string; data: Record<string, 
 
 export function Inspector({
   session,
+  presentation,
+  showHud,
   sessionsList,
   generation,
   inspector,
@@ -377,11 +438,15 @@ export function Inspector({
   locked,
   onSwitch,
   onSelectSession,
+  onRenameSession,
   onDeleteSession,
   onExportSession,
   onImportSession,
+  onMapNavigate,
 }: {
   session: Session | null;
+  presentation: PresentationView | null;
+  showHud: boolean;
   sessionsList: SessionSummary[];
   generation: Generation | null;
   inspector: InspectorData | null;
@@ -391,17 +456,20 @@ export function Inspector({
   accPreview: AccPreview | null;
   onSaveAcc: (next: { enabled: boolean; mode: AccMode; entries: AccEntry[] }) => void;
   onPreviewAcc: (draftText?: string) => Promise<void>;
-  inspectorScope: "debug" | "player";
-  onScopeChange: (scope: "debug" | "player") => void;
+  inspectorScope: VisibilityScope;
+  onScopeChange: (scope: VisibilityScope) => void;
   locked: boolean;
   onSwitch: (id: string) => void;
   onSelectSession: (id: string) => void;
+  onRenameSession: (title: string) => void;
   onDeleteSession: (id: string) => void;
   onExportSession: (id: string) => Promise<Record<string, unknown> | null>;
   onImportSession: (payload: Record<string, unknown>) => Promise<void>;
+  onMapNavigate: (destinationId: string, doorId: string | null, doorState: string | null) => void;
 }) {
   const [tab, setTab] = useState<"characters" | "decision" | "acc">("characters");
   const [selectedSessionId, setSelectedSessionId] = useState("");
+  const [sessionTitleInput, setSessionTitleInput] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState("");
@@ -415,6 +483,10 @@ export function Inspector({
   const [newEntryKeyword, setNewEntryKeyword] = useState("");
   const [newEntryContent, setNewEntryContent] = useState("");
   const [previewDraft, setPreviewDraft] = useState("");
+
+  useEffect(() => {
+    setSessionTitleInput(session?.title ?? "");
+  }, [session?.id, session?.title]);
 
   useEffect(() => {
     if (inspector?.acc) {
@@ -614,11 +686,30 @@ export function Inspector({
               >
                 {sessionsList.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {(scenarios[item.scenario] ?? item.scenario)} · v{item.version} · {item.clock}
+                    {(item.title || scenarios[item.scenario] || item.scenario)} · v{item.version} · {item.clock}
                     {item.id === session?.id ? " (đang mở)" : ""}
                   </option>
                 ))}
               </select>
+              {session && (
+                <div className="session-actions">
+                  <input
+                    aria-label="Tên phiên nhập vai"
+                    placeholder="Đặt tên phiên..."
+                    value={sessionTitleInput}
+                    disabled={locked}
+                    onChange={(event) => setSessionTitleInput(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={locked || !sessionTitleInput.trim()}
+                    onClick={() => onRenameSession(sessionTitleInput.trim())}
+                  >
+                    Đổi tên
+                  </button>
+                </div>
+              )}
               <div className="session-actions">
                 <button
                   type="button"
@@ -707,6 +798,9 @@ export function Inspector({
         </div>
       </section>
 
+      <LocationMapPanel presentation={presentation} locked={locked} onNavigate={onMapNavigate} />
+      <RelationshipAndJournalPanel presentation={presentation} showHud={showHud} />
+
       <section className="panel" aria-labelledby="diagnostics-title">
         <header className="panel-header">
           <div className="panel-heading">
@@ -754,6 +848,14 @@ export function Inspector({
               onClick={() => onScopeChange("debug")}
             >
               <Eye size={13} aria-hidden="true" /> Chẩn đoán
+            </button>
+            <button
+              type="button"
+              className={`tab-pill${inspectorScope === "author" ? " active" : ""}`}
+              aria-pressed={inspectorScope === "author"}
+              onClick={() => onScopeChange("author")}
+            >
+              <Sparkles size={13} aria-hidden="true" /> Tác giả
             </button>
             <button
               type="button"

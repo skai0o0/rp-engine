@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     scenario TEXT NOT NULL,
     active_branch_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (id, active_branch_id) REFERENCES branches(session_id, id)
         DEFERRABLE INITIALLY DEFERRED
 );
@@ -113,6 +114,9 @@ class Store:
             with db:
                 db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "COMMIT;")
             cols = {row["name"] for row in db.execute("PRAGMA table_info(generations)").fetchall()}
+            sess_cols = {
+                row["name"] for row in db.execute("PRAGMA table_info(sessions)").fetchall()
+            }
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 if "input_segments" not in cols:
@@ -121,6 +125,8 @@ class Store:
                     db.execute(
                         "ALTER TABLE generations ADD COLUMN retry_mode TEXT NOT NULL DEFAULT 'expression'"
                     )
+                if "title" not in sess_cols:
+                    db.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
 
     def _open(self) -> sqlite3.Connection:
         db = sqlite3.connect(
@@ -148,7 +154,7 @@ class Store:
     @staticmethod
     def _head(db: sqlite3.Connection, session_id: str) -> sqlite3.Row:
         row = db.execute(
-            """SELECT s.scenario, s.active_branch_id, b.version
+            """SELECT s.scenario, s.active_branch_id, COALESCE(s.title, '') AS title, b.version
                FROM sessions s JOIN branches b ON b.id = s.active_branch_id
                WHERE s.id = ?""",
             (session_id,),
@@ -292,6 +298,7 @@ class Store:
         return {
             "id": session_id,
             "scenario": head["scenario"],
+            "title": head["title"],
             "branch_id": branch_id,
             "version": version,
             "state": json.loads(snapshot["state"]),
@@ -309,7 +316,10 @@ class Store:
         state_json = _json(state)
         messages_json = _json(messages if messages is not None else [])
         with self._transaction(write=True) as db:
-            db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (session_id, scenario, branch_id))
+            db.execute(
+                "INSERT INTO sessions (id, scenario, active_branch_id, title) VALUES (?, ?, ?, '')",
+                (session_id, scenario, branch_id),
+            )
             db.execute(
                 "INSERT INTO branches (id, session_id, label, version) VALUES (?, ?, 'Main', 0)",
                 (branch_id, session_id),
@@ -334,7 +344,7 @@ class Store:
     def list_sessions(self) -> list[dict]:
         with self._transaction() as db:
             rows = db.execute(
-                """SELECT s.id, s.scenario, s.active_branch_id, b.version, snap.state,
+                """SELECT s.id, s.scenario, COALESCE(s.title, '') AS title, s.active_branch_id, b.version, snap.state,
                           (SELECT COUNT(*) FROM branches b2 WHERE b2.session_id = s.id) AS branch_count
                    FROM sessions s
                    JOIN branches b ON b.id = s.active_branch_id
@@ -349,6 +359,7 @@ class Store:
                     {
                         "id": row["id"],
                         "scenario": row["scenario"],
+                        "title": row["title"],
                         "world_id": state.get("world_id", "house"),
                         "branch_id": row["active_branch_id"],
                         "version": row["version"],
@@ -632,6 +643,13 @@ class Store:
                 (error, generation_id),
             )
             return self._generation_view(self._attempt(db, session_id, generation_id))
+
+    def rename_session(self, session_id: str, title: str) -> dict:
+        with self._transaction(write=True) as db:
+            self._head(db, session_id)
+            self._require_idle(db, session_id)
+            db.execute("UPDATE sessions SET title = ? WHERE id = ?", (title.strip(), session_id))
+            return self._session_view(db, session_id)
 
     def switch(
         self, session_id: str, target_branch_id: str, expected_branch_id: str, expected_version: int

@@ -162,6 +162,7 @@ def public_session(data: dict) -> dict:
     return {
         "id": data["id"],
         "scenario": data["scenario"],
+        "title": data.get("title", ""),
         "world_id": state.get("world_id", "house"),
         "genre": state.get("genre", "slice_of_life"),
         "acc": {
@@ -193,7 +194,7 @@ def public_session(data: dict) -> dict:
     }
 
 
-def public_inspector(data: dict) -> dict:
+def public_inspector(data: dict, *, scope: str = "debug") -> dict:
     state = data["state"]
     world = world_for_state(state)
     last_gen = data.get("last_generation")
@@ -204,34 +205,65 @@ def public_inspector(data: dict) -> dict:
     actor_status = state.get("actor_status") or {}
     activities = state.get("activities") or {}
     goals_map = state.get("goals") or {}
+    user_id = world["player"]["id"]
+    user_loc = state["positions"][user_id]
 
     characters = []
     for npc_id, cfg in world["actors"].items():
         loc_id = state["positions"][npc_id]
+        in_scene = loc_id == user_loc
+        if scope == "player" and not in_scene:
+            characters.append(
+                {
+                    "id": npc_id,
+                    "name": cfg["name"],
+                    "location": "Không rõ",
+                    "location_id": "unknown",
+                    "status": "unknown",
+                    "activity": "",
+                    "goals": [],
+                    "relationships": {},
+                    "knowledge": [],
+                    "beliefs": [],
+                    "open_questions": [],
+                    "memory_count": 0,
+                    "recent_memories": [],
+                }
+            )
+            continue
         loc_name = world["locations"][loc_id]["name"]
         npc_mems = sorted(
             (
                 normalize_memory(mem_id, raw, world)
                 for mem_id, raw in memories_raw.items()
                 if npc_id in raw.get("witnesses", [])
+                and (scope != "player" or user_id in raw.get("witnesses", []))
             ),
             key=lambda mem: (-mem["turn"], mem["id"]),
         )
-        knowledge_list = [
-            {
-                "id": fact_id,
-                "text": world["fact_catalog"].get(fact_id, {}).get("text", fact_id),
-                "truth_status": world["fact_catalog"]
-                .get(fact_id, {})
-                .get("truth_status", "confirmed"),
-                "acquisition": rec.get("acquisition", "unknown"),
-            }
-            for fact_id, rec in (state.get("knowledge", {}).get(npc_id) or {}).items()
-        ]
-        open_qs = [
-            {"id": qid, "text": q["text"], "status": q["status"]}
-            for qid, q in (state.get("open_questions", {}).get(npc_id) or {}).items()
-        ]
+        knowledge_list = (
+            []
+            if scope == "player"
+            else [
+                {
+                    "id": fact_id,
+                    "text": world["fact_catalog"].get(fact_id, {}).get("text", fact_id),
+                    "truth_status": world["fact_catalog"]
+                    .get(fact_id, {})
+                    .get("truth_status", "confirmed"),
+                    "acquisition": rec.get("acquisition", "unknown"),
+                }
+                for fact_id, rec in (state.get("knowledge", {}).get(npc_id) or {}).items()
+            ]
+        )
+        open_qs = (
+            []
+            if scope == "player"
+            else [
+                {"id": qid, "text": q["text"], "status": q["status"]}
+                for qid, q in (state.get("open_questions", {}).get(npc_id) or {}).items()
+            ]
+        )
         characters.append(
             {
                 "id": npc_id,
@@ -240,10 +272,14 @@ def public_inspector(data: dict) -> dict:
                 "location_id": loc_id,
                 "status": actor_status.get(npc_id, "awake"),
                 "activity": activities.get(npc_id, ""),
-                "goals": deepcopy(goals_map.get(npc_id, [])),
-                "relationships": deepcopy(state["relationships"][npc_id]),
+                "goals": deepcopy(goals_map.get(npc_id, [])) if scope != "player" else [],
+                "relationships": deepcopy(state["relationships"][npc_id])
+                if scope != "player"
+                else {},
                 "knowledge": knowledge_list,
-                "beliefs": deepcopy((state.get("beliefs") or {}).get(npc_id, [])),
+                "beliefs": deepcopy((state.get("beliefs") or {}).get(npc_id, []))
+                if scope != "player"
+                else [],
                 "open_questions": open_qs,
                 "memory_count": len(npc_mems),
                 "recent_memories": [
@@ -261,7 +297,8 @@ def public_inspector(data: dict) -> dict:
     last_decision = []
     last_knowledge = {}
     if (
-        last_gen
+        scope == "debug"
+        and last_gen
         and isinstance(last_gen.get("plan"), dict)
         and isinstance(last_gen["plan"].get("expression"), dict)
     ):
@@ -271,9 +308,16 @@ def public_inspector(data: dict) -> dict:
     return {
         "world_id": state.get("world_id", "house"),
         "genre": state.get("genre", "slice_of_life"),
-        "acc": deepcopy(state.get("acc") or default_acc_config()),
-        "acc_runtime": deepcopy(state.get("acc_runtime") or {"counters": {}}),
-        "last_acc": deepcopy((last_gen or {}).get("metrics", {}).get("acc") or {}),
+        "scope": scope,
+        "acc": deepcopy(state.get("acc") or default_acc_config())
+        if scope != "player"
+        else default_acc_config(),
+        "acc_runtime": deepcopy(state.get("acc_runtime") or {"counters": {}})
+        if scope == "debug"
+        else {"counters": {}},
+        "last_acc": deepcopy((last_gen or {}).get("metrics", {}).get("acc") or {})
+        if scope == "debug"
+        else {},
         "knowledge_status": get_knowledge_status(),
         "last_knowledge": last_knowledge,
         "branch_id": data["branch_id"],
@@ -284,7 +328,7 @@ def public_inspector(data: dict) -> dict:
         "memory_summaries": len(state.get("memory_summaries") or []),
         "characters": characters,
         "last_decision": last_decision,
-        "last_metrics": deepcopy((last_gen or {}).get("metrics") or {}),
+        "last_metrics": deepcopy((last_gen or {}).get("metrics") or {}) if scope == "debug" else {},
     }
 
 
