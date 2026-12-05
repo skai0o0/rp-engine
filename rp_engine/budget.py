@@ -157,50 +157,62 @@ def compress_old_memories(
     excess = len(episodic) - max_active
     to_archive = episodic[:excess]
 
-    turns = [int(raw.get("turn", 0)) for _, raw in to_archive]
-    witness_set: list[str] = []
-    snippets: list[str] = []
-    questions: list[str] = []
-    max_imp = 0.6
-    max_int = 0.4
-    for mem_id, raw in to_archive:
-        for w in raw.get("witnesses") or []:
-            if w not in witness_set:
-                witness_set.append(w)
-        content = str(raw.get("content", "")).strip()
-        if content:
-            snippets.append(content[:120])
-        for q in raw.get("retrieval_questions") or []:
-            if q not in questions:
-                questions.append(q)
-        max_imp = max(max_imp, float(raw.get("importance", 0.5)))
-        max_int = max(max_int, float(raw.get("emotional_intensity", 0.35)))
-        del memories[mem_id]
+    def _witness_key(raw_witnesses: object) -> tuple[str, ...]:
+        return tuple(sorted({str(w) for w in (raw_witnesses or []) if w is not None}))
 
-    t0, t1 = min(turns), max(turns)
-    joined = " | ".join(snippets)
-    if len(joined) > 600:
-        joined = joined[:599] + "…"
+    partitions: dict[tuple[str, ...], list[tuple[str, dict]]] = {}
+    for mem_id, raw in to_archive:
+        wkey = _witness_key(raw.get("witnesses"))
+        partitions.setdefault(wkey, []).append((mem_id, raw))
+
     summaries = state.setdefault("memory_summaries", [])
-    summaries.append(
-        {
-            "id": f"mem_sum_t{t0}_{t1}_{len(summaries) + 1}",
-            "turn": t0,
-            "turn_end": t1,
-            "content": f"[Tóm tắt L{t0}-L{t1}] {joined}",
-            "witnesses": witness_set,
-            "retrieval_questions": questions[:8],
-            "importance": max_imp,
-            "emotional_intensity": max_int,
-            "recall_strength": 0.9,
-        }
-    )
+    for wkey, group_items in partitions.items():
+        turns = [int(raw.get("turn", 0)) for _, raw in group_items]
+        snippets: list[str] = []
+        questions: list[str] = []
+        max_imp = 0.6
+        max_int = 0.4
+        for mem_id, raw in group_items:
+            content = str(raw.get("content", "")).strip()
+            if content:
+                snippets.append(content[:120])
+            for q in raw.get("retrieval_questions") or []:
+                if q not in questions:
+                    questions.append(q)
+            max_imp = max(max_imp, float(raw.get("importance", 0.5)))
+            max_int = max(max_int, float(raw.get("emotional_intensity", 0.35)))
+            del memories[mem_id]
+
+        t0, t1 = min(turns), max(turns)
+        joined = " | ".join(snippets)
+        if len(joined) > 600:
+            joined = joined[:599] + "…"
+        summaries.append(
+            {
+                "id": f"mem_sum_t{t0}_{t1}_{len(summaries) + 1}",
+                "turn": t0,
+                "turn_end": t1,
+                "content": f"[Tóm tắt L{t0}-L{t1}] {joined}",
+                "witnesses": list(wkey),
+                "retrieval_questions": questions[:8],
+                "importance": max_imp,
+                "emotional_intensity": max_int,
+                "recall_strength": 0.9,
+            }
+        )
 
     while len(summaries) > max_summaries:
-        # Merge the two newest-to-oldest-adjacent or second+third summaries, keeping the earliest anchor digest searchable.
-        a = summaries[0]
-        b = summaries.pop(1)
-        merged_w = list(dict.fromkeys([*(a.get("witnesses") or []), *(b.get("witnesses") or [])]))
+        # Only merge summaries that share the exact same witness ACL set; never union disjoint sets.
+        groups: dict[tuple[str, ...], list[int]] = {}
+        for idx, s in enumerate(summaries):
+            groups.setdefault(_witness_key(s.get("witnesses")), []).append(idx)
+        mergeable = [(wkey, idxs) for wkey, idxs in groups.items() if len(idxs) >= 2]
+        if not mergeable:
+            break
+        wkey, idxs = max(mergeable, key=lambda item: (len(item[1]), -item[1][0]))
+        i, j = idxs[0], idxs[1]
+        a = summaries[i]
+        b = summaries.pop(j)
         merged_q = list(
             dict.fromkeys(
                 [*(a.get("retrieval_questions") or []), *(b.get("retrieval_questions") or [])]
@@ -209,9 +221,14 @@ def compress_old_memories(
         merged_content = f"{a['content']} || {b['content']}"
         if len(merged_content) > 700:
             merged_content = merged_content[:699] + "…"
+        a["turn"] = min(int(a.get("turn", 0)), int(b.get("turn", 0)))
         a["turn_end"] = max(int(a.get("turn_end", a["turn"])), int(b.get("turn_end", b["turn"])))
-        a["witnesses"] = merged_w
+        a["witnesses"] = list(wkey)
         a["retrieval_questions"] = merged_q
+        a["importance"] = max(float(a.get("importance", 0.5)), float(b.get("importance", 0.5)))
+        a["emotional_intensity"] = max(
+            float(a.get("emotional_intensity", 0.35)), float(b.get("emotional_intensity", 0.35))
+        )
         a["content"] = merged_content
 
     return len(to_archive)

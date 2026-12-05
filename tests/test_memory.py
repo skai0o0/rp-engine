@@ -1,5 +1,6 @@
 from copy import deepcopy
 
+from rp_engine.budget import compress_old_memories
 from rp_engine.memory import (
     apply_memory_decay,
     recent_witnessed_dialogue,
@@ -82,3 +83,39 @@ def test_fts5_ranking_and_episodic_turn_recording_respect_witnesses():
     apply_memory_decay(state, 5 * 86400)
     assert state["memories"]["mem_t1_n1"]["recall_strength"] < before_strength
     assert state["memories"]["mem_082"] == before_v01
+
+
+def test_compress_old_memories_preserves_acl_partitions():
+    world = _world()
+    state = initial_state()
+    state["memories"] = {}
+    for i in range(1, 21):
+        state["memories"][f"mem_b_{i}"] = {
+            "turn": i * 2 - 1,
+            "content": f"Bí mật nhà bếp của Bella lượt {i}",
+            "witnesses": ["user", "bella"],
+            "retrieval_questions": ["Bí mật nhà bếp là gì?"],
+            "importance": 0.7,
+            "emotional_intensity": 0.5,
+            "recall_strength": 1.0,
+        }
+        state["memories"][f"mem_a_{i}"] = {
+            "turn": i * 2,
+            "content": f"Chuyện phòng khách của Alice lượt {i}",
+            "witnesses": ["user", "alice"],
+            "retrieval_questions": ["Chuyện phòng khách là gì?"],
+            "importance": 0.7,
+            "emotional_intensity": 0.5,
+            "recall_strength": 1.0,
+        }
+
+    archived = compress_old_memories(state, max_active=10, max_summaries=2)
+    assert archived == 30
+    assert len(state["memory_summaries"]) == 2
+    for summary in state["memory_summaries"]:
+        assert not ({"alice", "bella"} <= set(summary["witnesses"]))
+
+    alice_hits = retrieve_memories(world, state, "alice", "Bí mật nhà bếp Bella")
+    bella_hits = retrieve_memories(world, state, "bella", "Chuyện phòng khách Alice")
+    assert all("Bí mật nhà bếp" not in hit["content"] for hit in alice_hits)
+    assert all("Chuyện phòng khách" not in hit["content"] for hit in bella_hits)

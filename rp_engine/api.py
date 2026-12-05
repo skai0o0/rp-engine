@@ -353,10 +353,26 @@ def create_app(
         )
 
     @app.get(router + "/sessions/{session_id}/acc")
-    async def read_session_acc(session_id: str):
+    async def read_session_acc(
+        session_id: str, scope: Literal["player", "author", "debug"] = Query("debug")
+    ):
         data = app.state.service.store.session(session_id)
+        acc = data["state"].get("acc") or default_acc_config()
+        if scope == "player":
+            return {
+                "acc": {
+                    "enabled": bool(acc.get("enabled", False)),
+                    "mode": acc.get("mode", "automatic"),
+                    "profile_version": int(acc.get("profile_version", 1)),
+                    "entries": [],
+                    "limits": acc.get("limits") or {},
+                },
+                "acc_runtime": {"counters": {}},
+                "branch_id": data["branch_id"],
+                "version": data["version"],
+            }
         return {
-            "acc": data["state"].get("acc") or default_acc_config(),
+            "acc": acc,
             "acc_runtime": data["state"].get("acc_runtime") or {"counters": {}},
             "branch_id": data["branch_id"],
             "version": data["version"],

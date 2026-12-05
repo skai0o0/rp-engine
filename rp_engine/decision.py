@@ -5,6 +5,7 @@ from __future__ import annotations
 from unicodedata import normalize
 
 from .knowledge import resolve_permission
+from .memory import fold_vi
 
 
 def compute_utility(
@@ -106,13 +107,31 @@ def resolve_physical_agency(
             "forbidden_outcomes": list(perm["forbidden_outcomes"]),
             "action_text": action_text,
         }
+    if perm["status"] == "granted":
+        return {
+            "accepted": True,
+            "outcome": "accepted",
+            "resolution_action": "accept",
+            "permission_status": "granted",
+            "resistance": perm["resistance"],
+            "forbidden_outcomes": list(perm["forbidden_outcomes"]),
+            "action_text": action_text,
+        }
     return {
-        "accepted": True,
-        "outcome": "accepted",
-        "resolution_action": "accept",
-        "permission_status": perm["status"],
+        "accepted": False,
+        "outcome": "unconfirmed",
+        "resolution_action": "do_not_confirm",
+        "permission_status": "unknown",
         "resistance": perm["resistance"],
-        "forbidden_outcomes": list(perm["forbidden_outcomes"]),
+        "forbidden_outcomes": list(
+            dict.fromkeys(
+                [
+                    *perm["forbidden_outcomes"],
+                    "accept_physical_contact",
+                    "treat_emotion_as_consent",
+                ]
+            )
+        ),
         "action_text": action_text,
     }
 
@@ -354,7 +373,15 @@ def arbitrate_speakers(
             applied_deltas = apply_dynamic_updates(
                 world, state, npc_id, candidate, is_preset=item["is_preset"]
             )
-            if npc_id == "bella" and state["relationships"]["bella"].get("anger", 0.0) >= 0.45:
+            actor_rel = state.get("relationships", {}).get(npc_id) or {}
+            actor_cfg = world["actors"][npc_id]
+            actor_autonomy = float((actor_cfg.get("personality") or {}).get("autonomy", 0.5))
+            boundaries_folded = " ".join(
+                fold_vi(str(b)) for b in (actor_cfg.get("boundaries") or [])
+            )
+            if ("tha thu" in boundaries_folded or actor_autonomy >= 0.70) and float(
+                actor_rel.get("anger", 0.0)
+            ) >= 0.45:
                 extra_forbidden.append("forgive_fully")
             ordered_results.append(
                 (

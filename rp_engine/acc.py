@@ -108,6 +108,60 @@ def _has_forbidden_code_keys(node: object) -> bool:
     return False
 
 
+def _is_unsafe_regex(pattern: str) -> bool:
+    if _REDOS_NESTED_RE.search(pattern):
+        return True
+    if re.search(r"(?<!\\)\\[1-9]", pattern):
+        return True
+    if re.search(r"\.\*[+*?]?.*\.\*|\.\+[+*?]?.*\.\+", pattern):
+        return True
+
+    stack: list[list[bool]] = []
+    in_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            i += 1
+            continue
+        if ch == "(":
+            stack.append([False, False])
+            if i + 1 < n and pattern[i + 1] == "?":
+                # Skip group prefix `?` (e.g. `(?:...)`, `(?=...)`, `(?i)`) so it is not treated as a quantifier.
+                i += 2
+                continue
+        elif ch == ")":
+            if stack:
+                has_quant, has_alt = stack.pop()
+                next_ch = pattern[i + 1] if i + 1 < n else ""
+                followed_by_repeat = next_ch in {"*", "+", "{"}
+                followed_by_any_quant = followed_by_repeat or next_ch == "?"
+                if followed_by_repeat and (has_quant or has_alt):
+                    return True
+                if stack:
+                    if has_quant or followed_by_any_quant:
+                        stack[-1][0] = True
+                    if has_alt:
+                        stack[-1][1] = True
+        elif ch == "|":
+            if stack:
+                stack[-1][1] = True
+        elif ch in {"*", "+", "?", "{"} and stack:
+            stack[-1][0] = True
+        i += 1
+    return False
+
+
 def _validate_activation_node(node: object, depth: int = 0) -> list[str]:
     if depth > 4:
         return ["activation_too_deep"]
@@ -149,7 +203,7 @@ def _validate_activation_node(node: object, depth: int = 0) -> list[str]:
         pattern = node.get("pattern")
         if not isinstance(pattern, str) or not pattern or len(pattern) > 120:
             return ["invalid_regex_pattern"]
-        if _REDOS_NESTED_RE.search(pattern):
+        if _is_unsafe_regex(pattern):
             return ["unsafe_regex_pattern"]
         try:
             re.compile(pattern)
@@ -205,25 +259,15 @@ def validate_acc_entry(entry: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
-    errs = validate_acc_entry(raw)
-    if errs:
-        raise ValueError("invalid_acc_entry")
+def _build_normalized_fields(raw: dict[str, Any]) -> dict[str, Any]:
     placement = raw.get("placement") or {}
     lifetime = raw.get("lifetime") or {}
     budget = raw.get("budget") or {}
     conflict = raw.get("conflict") or {}
     scope = raw.get("scope") or {}
     content = str(raw["content"]).strip()
-    source = str(raw.get("source") or "user_extension")
-    if source not in _SOURCE_AUTHORITY:
-        source = "user_extension"
-    flagged = detect_untrusted_injection(content)
-    trust_level = "untrusted_data" if (source != "preset" or flagged) else "preset_reference"
     return {
         "id": str(raw["id"]),
-        "version": int(raw.get("version", 1)),
-        "enabled": bool(raw.get("enabled", True)),
         "kind": str(raw["kind"]),
         "language": str(raw.get("language") or "vi-VN"),
         "content": content,
@@ -258,13 +302,89 @@ def _normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
                 else "highest_priority"
             ),
         },
+    }
+
+
+def _entry_preset_fingerprint(fields: dict[str, Any]) -> str:
+    canonical = {
+        k: fields[k]
+        for k in (
+            "id",
+            "kind",
+            "language",
+            "content",
+            "target_models",
+            "scope",
+            "access_policy",
+            "activation",
+            "placement",
+            "lifetime",
+            "budget",
+            "conflict",
+        )
+    }
+    encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+@cache
+def _preset_entry_fingerprints() -> frozenset[str]:
+    fps: set[str] = set()
+    for preset in _load_presets_cached():
+        for raw_entry in preset.get("entries") or []:
+            if not validate_acc_entry(raw_entry):
+                fps.add(_entry_preset_fingerprint(_build_normalized_fields(raw_entry)))
+    return frozenset(fps)
+
+
+def _normalize_entry(
+    raw: dict[str, Any], *, allow_privileged_sources: bool = False
+) -> dict[str, Any]:
+    errs = validate_acc_entry(raw)
+    if errs:
+        raise ValueError("invalid_acc_entry")
+    fields = _build_normalized_fields(raw)
+    raw_source = str(raw.get("source") or "user_extension")
+    if allow_privileged_sources:
+        source = raw_source if raw_source in _SOURCE_AUTHORITY else "user_extension"
+    elif (
+        raw_source == "preset" and _entry_preset_fingerprint(fields) in _preset_entry_fingerprints()
+    ):
+        source = "preset"
+    elif raw_source == "imported":
+        source = "imported"
+    else:
+        source = "user_extension"
+
+    flagged = detect_untrusted_injection(fields["content"])
+    trust_level = "untrusted_data" if (source != "preset" or flagged) else "preset_reference"
+    return {
+        "id": fields["id"],
+        "version": int(raw.get("version", 1)),
+        "enabled": bool(raw.get("enabled", True)),
+        "kind": fields["kind"],
+        "language": fields["language"],
+        "content": fields["content"],
+        "target_models": fields["target_models"],
+        "scope": fields["scope"],
+        "access_policy": fields["access_policy"],
+        "activation": fields["activation"],
+        "placement": fields["placement"],
+        "lifetime": fields["lifetime"],
+        "budget": fields["budget"],
+        "conflict": fields["conflict"],
         "source": source,
         "trust_level": trust_level,
         "injection_flagged": flagged,
     }
 
 
-def normalize_acc_config(raw: dict[str, Any], previous_version: int = 0) -> dict[str, Any]:
+def normalize_acc_config(
+    raw: dict[str, Any],
+    previous_version: int = 0,
+    *,
+    allow_privileged_sources: bool = False,
+) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise TypeError("invalid_acc_entry")
     mode = str(raw.get("mode") or "automatic")
@@ -322,7 +442,7 @@ def normalize_acc_config(raw: dict[str, Any], previous_version: int = 0) -> dict
     seen_ids: set[str] = set()
     entries: list[dict[str, Any]] = []
     for raw_entry in raw.get("entries") or []:
-        norm = _normalize_entry(raw_entry)
+        norm = _normalize_entry(raw_entry, allow_privileged_sources=allow_privileged_sources)
         if norm["id"] in seen_ids:
             raise ValueError("invalid_acc_entry")
         seen_ids.add(norm["id"])
@@ -619,7 +739,10 @@ def compile_acc_stage(
                 )
                 continue
             ctr = base_counters.get(eid) or {}
-            if int(ctr.get("cooldown_until_turn", 0)) > turn:
+            if (
+                int(ctr.get("sticky_remaining", 0)) <= 0
+                and int(ctr.get("cooldown_until_turn", 0)) > turn
+            ):
                 rejected_trace.append({"id": eid, "actor_id": actor_id, "reason": "cooldown"})
                 continue
 
@@ -819,11 +942,14 @@ def compile_acc_stage(
                 cooldown_total = int((entry.get("lifetime") or {}).get("cooldown_turns", 0))
                 prev_sticky = int(prev_c.get("sticky_remaining", 0))
                 next_sticky = max(0, prev_sticky - 1) if reason == "sticky" else sticky_total
+                cooldown_until = (
+                    turn + cooldown_total + 1 if (cooldown_total > 0 and next_sticky == 0) else 0
+                )
                 next_counters[entry["id"]] = {
                     "activation_count": int(prev_c.get("activation_count", 0)) + 1,
                     "last_activated_turn": turn,
                     "sticky_remaining": next_sticky,
-                    "cooldown_until_turn": turn + cooldown_total + 1 if cooldown_total > 0 else 0,
+                    "cooldown_until_turn": cooldown_until,
                 }
 
         if actor_items:
@@ -861,7 +987,8 @@ def preview_acc_context(
     """Local 0-LLM-call Prompt Inspector preview respecting private thought redaction & ACL."""
     clean_draft = _THOUGHT_PAREN_RE.sub("", draft_text or "").strip()
     positions = state.get("positions") or {}
-    user_loc = positions.get(world.get("player", {}).get("id", "user"))
+    user_id = world.get("player", {}).get("id", "user")
+    user_loc = positions.get(user_id)
     actors = world.get("actors") or {}
 
     auth_cog: dict[str, dict[str, Any]] = {}
@@ -875,6 +1002,7 @@ def preview_acc_context(
             str(m.get("content", ""))
             for m in (state.get("memories") or {}).values()
             if npc_id in (m.get("witnesses") or [])
+            and (view_scope != "player" or user_id in (m.get("witnesses") or []))
         ][:4]
         combined_text = " ".join([clean_draft if is_present else "", *mem_bits]).strip()
         auth_cog[npc_id] = {"text": combined_text, "entities": {npc_id}, "location": loc}
@@ -915,10 +1043,10 @@ def preview_acc_context(
         "profile_version": cog["profile_version"],
         "view_scope": view_scope,
         "cognition": {
-            "tokens_est": cog["tokens_est"],
-            "active_entry_ids": cog["active_entry_ids"],
-            "context_hash": cog["context_hash"],
-            "trace": cog["trace"],
+            "tokens_est": 0 if view_scope == "player" else cog["tokens_est"],
+            "active_entry_ids": [] if view_scope == "player" else cog["active_entry_ids"],
+            "context_hash": "" if view_scope == "player" else cog["context_hash"],
+            "trace": {"activated": [], "rejected": []} if view_scope == "player" else cog["trace"],
             "entries_by_actor": {} if view_scope == "player" else cog["per_actor"],
         },
         "expression": {

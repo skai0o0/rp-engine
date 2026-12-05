@@ -11,6 +11,7 @@ from rp_engine.acc import (
     compile_acc_stage,
     load_acc_presets,
     normalize_acc_config,
+    preview_acc_context,
     validate_acc_entry,
 )
 from rp_engine.api import create_app
@@ -636,3 +637,227 @@ def test_11_api_budget_guard_acc_adds_zero_llm_calls_and_preview(tmp_path):
         gen = _wait_turn(c, sid, gid)
         assert gen["status"] == "committed" and gen["api_calls"] == 2
         assert len(spy.cognition) == 1 and len(spy.writer) == 1
+
+
+def test_12_acc_security_redos_player_preview_sticky_branch_and_decision_retry(tmp_path):
+    # 1. ReDoS hardening rejects nested quantifiers, alternating repeats, backreferences; allows safe alternations.
+    for bad_pat in ("((a)+)+$", "(a|aa)+$", r"\1+"):
+        assert "unsafe_regex_pattern" in validate_acc_entry(
+            {
+                "id": "bad_re",
+                "kind": "knowledge",
+                "content": "ok",
+                "target_models": ["cognition"],
+                "activation": {"type": "regex", "pattern": bad_pat},
+            }
+        )
+    assert (
+        validate_acc_entry(
+            {
+                "id": "good_re",
+                "kind": "knowledge",
+                "content": "ok",
+                "target_models": ["cognition"],
+                "activation": {"type": "regex", "pattern": "(sinh nhật|quà)"},
+            }
+        )
+        == []
+    )
+
+    # 2. Sticky + cooldown interaction keeps sticky active before cooldown kicks in.
+    world = load_world("house")
+    st = initial_state("golden")
+    st["acc"] = normalize_acc_config(
+        {
+            "enabled": True,
+            "mode": "expert",
+            "entries": [
+                {
+                    "id": "sticky_cool",
+                    "kind": "knowledge",
+                    "content": "Ghi chú kéo dài 2 lượt.",
+                    "target_models": ["cognition"],
+                    "lifetime": {"sticky_turns": 2, "cooldown_turns": 2},
+                    "activation": {"type": "keyword", "keywords": ["kích hoạt"]},
+                }
+            ],
+        }
+    )
+    st["turn"] = 1
+    r1 = compile_acc_stage(
+        world,
+        st,
+        stage="cognition",
+        authorized_by_actor={
+            "alice": {"text": "kích hoạt ngay", "entities": {"alice"}, "location": "living_room"}
+        },
+    )
+    assert r1["active_entry_ids"] == ["sticky_cool"]
+    assert r1["next_counters"]["sticky_cool"]["sticky_remaining"] == 2
+    assert r1["next_counters"]["sticky_cool"]["cooldown_until_turn"] == 0
+
+    st["acc_runtime"] = {"counters": r1["next_counters"]}
+    st["turn"] = 2
+    r2 = compile_acc_stage(
+        world,
+        st,
+        stage="cognition",
+        authorized_by_actor={
+            "alice": {"text": "nói chuyện khác", "entities": {"alice"}, "location": "living_room"}
+        },
+    )
+    assert r2["active_entry_ids"] == ["sticky_cool"]
+    assert r2["next_counters"]["sticky_cool"]["sticky_remaining"] == 1
+
+    # 3. Client-side source forgery, player preview ACL redaction, branch_ids & decision retry invalidation.
+    spy = _SpyBackend()
+    with _client(tmp_path, spy) as c:
+        s = c.post("/api/v1/sessions", json={"scenario": "golden"}).json()
+        sid = s["id"]
+        root = s["branch_id"]
+
+        house_preset = next(p for p in load_acc_presets() if p["id"] == "house_lore_pack")
+        unmodified_preset_entry = deepcopy(house_preset["entries"][0])
+        forged_canon = {
+            "id": "forged_canon",
+            "kind": "knowledge",
+            "content": "Mạo danh world_canon.",
+            "target_models": ["cognition"],
+            "source": "world_canon",
+            "activation": {"type": "always"},
+        }
+        modified_preset = {
+            **deepcopy(house_preset["entries"][1]),
+            "id": "tampered_preset",
+            "content": "Đã bị sửa nhưng giữ source=preset.",
+            "source": "preset",
+        }
+        branch_scoped_ok = {
+            "id": "branch_only_ok",
+            "kind": "knowledge",
+            "content": "Chỉ bật ở nhánh gốc.",
+            "target_models": ["cognition"],
+            "scope": {"branch_ids": [root]},
+            "activation": {"type": "always"},
+        }
+        branch_scoped_other = {
+            "id": "branch_only_other",
+            "kind": "knowledge",
+            "content": "Chỉ bật ở nhánh khác.",
+            "target_models": ["cognition"],
+            "scope": {"branch_ids": ["nonexistent_branch"]},
+            "activation": {"type": "always"},
+        }
+        upd = c.post(
+            f"/api/v1/sessions/{sid}/acc",
+            json={
+                "enabled": True,
+                "mode": "expert",
+                "entries": [
+                    unmodified_preset_entry,
+                    forged_canon,
+                    modified_preset,
+                    branch_scoped_ok,
+                    branch_scoped_other,
+                ],
+                "expected_branch_id": root,
+                "expected_state_version": 0,
+            },
+        )
+        assert upd.status_code == 200
+        acc_full = c.get(f"/api/v1/sessions/{sid}/acc").json()
+        saved_entries = {e["id"]: e for e in acc_full["acc"]["entries"]}
+        assert saved_entries[unmodified_preset_entry["id"]]["source"] == "preset"
+        assert saved_entries[unmodified_preset_entry["id"]]["trust_level"] == "preset_reference"
+        assert saved_entries["forged_canon"]["source"] == "user_extension"
+        assert saved_entries["forged_canon"]["trust_level"] == "untrusted_data"
+        assert saved_entries["tampered_preset"]["source"] == "user_extension"
+        assert saved_entries["tampered_preset"]["trust_level"] == "untrusted_data"
+
+        # GET /acc?scope=player redacts entries and counters.
+        acc_player = c.get(f"/api/v1/sessions/{sid}/acc?scope=player").json()
+        assert acc_player["acc"]["entries"] == []
+        assert acc_player["acc_runtime"]["counters"] == {}
+
+        # Player preview redacts cognition IDs/trace and ignores in-scene NPC memories unwitnessed by user.
+        st_prev = initial_state("golden")
+        st_prev["acc"] = normalize_acc_config(
+            {
+                "enabled": True,
+                "mode": "advanced",
+                "entries": [
+                    {
+                        "id": "alice_secret_kw",
+                        "kind": "knowledge",
+                        "content": "Phát hiện từ khóa bí mật.",
+                        "target_models": ["cognition", "expression"],
+                        "activation": {"type": "keyword", "keywords": ["bí mật riêng"]},
+                    }
+                ],
+            }
+        )
+        st_prev["memories"]["mem_unwitnessed"] = {
+            "turn": 1,
+            "content": "Đây là bí mật riêng của Alice không có user chứng kiến.",
+            "witnesses": ["alice"],
+            "importance": 0.8,
+            "emotional_intensity": 0.4,
+            "recall_strength": 1.0,
+        }
+        prev_player = preview_acc_context(
+            world, st_prev, draft_text="Chào Alice", view_scope="player", branch_id=root
+        )
+        assert prev_player["cognition"]["active_entry_ids"] == []
+        assert prev_player["cognition"]["trace"]["activated"] == []
+        assert prev_player["expression"]["active_entry_ids"] == []
+
+        # Live turn respects scope.branch_ids.
+        gid = c.post(
+            f"/api/v1/sessions/{sid}/turns",
+            json={
+                "client_request_id": "t_branch_scope",
+                "expected_state_version": 0,
+                "branch_id": root,
+                "raw_text": '"Chào Alice!"',
+            },
+        ).json()["id"]
+        gen = _wait_turn(c, sid, gid)
+        assert gen["status"] == "committed"
+        alice_cog = next(a for a in spy.cognition[-1]["actors"] if a["npc_id"] == "alice")
+        cog_ids = {x["id"] for x in alice_cog.get("acc_context", [])}
+        assert "branch_only_ok" in cog_ids
+        assert "branch_only_other" not in cog_ids
+
+        # Decision retry with recompile_acc=True fails if Cognition ACC changed after S1.
+        s1 = c.get(f"/api/v1/sessions/{sid}").json()
+        c.post(
+            f"/api/v1/sessions/{sid}/acc",
+            json={
+                "enabled": True,
+                "mode": "expert",
+                "entries": [
+                    {
+                        "id": "changed_cog",
+                        "kind": "instruction",
+                        "content": "Thay đổi Cognition ACC.",
+                        "target_models": ["cognition"],
+                        "activation": {"type": "always"},
+                    }
+                ],
+                "expected_branch_id": s1["branch_id"],
+                "expected_state_version": s1["version"],
+            },
+        )
+        bad_dec_retry = c.post(
+            f"/api/v1/sessions/{sid}/generations/{gid}/retry",
+            json={
+                "client_request_id": "r_dec_invalid",
+                "expected_state_version": s1["version"],
+                "branch_id": s1["branch_id"],
+                "mode": "decision",
+                "recompile_acc": True,
+            },
+        ).json()["id"]
+        rg_dec = _wait_turn(c, sid, bad_dec_retry)
+        assert rg_dec["status"] == "failed" and rg_dec["error"] == "acc_cognition_invalidated"
+        assert rg_dec["api_calls"] == 0

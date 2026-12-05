@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from rp_engine.api import create_app
 from rp_engine.budget import apply_cognition_budget, approx_tokens
-from rp_engine.decision import record_belief_with_provenance
+from rp_engine.decision import record_belief_with_provenance, resolve_physical_agency
 from rp_engine.knowledge import (
     get_knowledge_status,
     load_knowledge_bundle,
@@ -574,3 +574,69 @@ def test_17_level7_ablation_suite():
         genre_id="romance_slice_of_life",
     )
     assert perm_c["status"] == perm_d["status"] == "denied"
+
+
+def test_18_unknown_permission_not_confirmed_and_appraisal_math_and_culture_schema():
+    world = load_world("house")
+    state = initial_state("golden", genre="romance_slice_of_life")
+
+    # Unknown permission (no refusal, no explicit consent) must NOT confirm physical contact.
+    res_unknown = resolve_physical_agency(world, state, "alice", "Tôi bước tới nắm lấy tay Alice")
+    assert res_unknown["permission_status"] == "unknown"
+    assert res_unknown["accepted"] is False
+    assert res_unknown["outcome"] == "unconfirmed"
+    assert res_unknown["resolution_action"] == "do_not_confirm"
+    assert "accept_physical_contact" in res_unknown["forbidden_outcomes"]
+    assert "treat_emotion_as_consent" in res_unknown["forbidden_outcomes"]
+
+    proj, _ = project_turn(
+        state, [{"kind": "interact", "target": "alice", "text": "Tôi bước tới nắm lấy tay Alice"}]
+    )
+    assert proj["_turn"]["transcript"][-1]["speaker_id"] == "system"
+    assert "chưa tỏ rõ sự đồng ý" in proj["_turn"]["transcript"][-1]["text"]
+
+    # Explicit consent in recent log grants physical contact.
+    state["recent_log"].append(
+        {
+            "turn": 1,
+            "speaker_id": "alice",
+            "speaker": "Alice",
+            "kind": "npc",
+            "text": "Tớ đồng ý, cậu cứ lại đây.",
+        }
+    )
+    res_granted = resolve_physical_agency(world, state, "alice", "Tôi nắm tay Alice")
+    assert res_granted["permission_status"] == "granted"
+    assert res_granted["accepted"] is True
+    assert res_granted["outcome"] == "accepted"
+
+    # reduce_appraisal: unmatched hypothesis must get 0.0 (no leaked tie_bias),
+    # and missing non-required features must not dilute matched features.
+    hyps = [
+        {
+            "id": "h1",
+            "label": "H1",
+            "feature_weights": {"f1": 0.5, "f2_missing": 0.5},
+            "genre_key": "warmth",
+        },
+        {
+            "id": "h2",
+            "label": "H2",
+            "feature_weights": {"f3_absent": 1.0},
+            "genre_key": "tension",
+        },
+    ]
+    appraised = reduce_appraisal(
+        hyps,
+        {"f1": 1.0},
+        genre_weights={"warmth": 0.8, "tension": 1.0},
+    )
+    by_id = {c["id"]: c for c in appraised["candidates"]}
+    assert by_id["h1"]["base_support"] == 1.0
+    assert by_id["h2"]["support"] == 0.0
+
+    # Every record in culture_vi.json must include constraints.
+    culture_rows = json.loads(
+        Path("rp_engine/data/knowledge/culture_vi.json").read_text(encoding="utf-8")
+    )
+    assert all("constraints" in row for row in culture_rows)

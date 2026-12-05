@@ -263,7 +263,9 @@ def _normalize_preset_text(text: str) -> str:
     return " ".join(normalize("NFC", text).split())
 
 
-def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
+def project_turn(
+    state: dict, segments: list[dict], *, branch_id: str | None = None
+) -> tuple[dict, dict]:
     """Run local actions in order, then scope actual events to each eligible NPC.
 
     Thoughts are skipped before IDs, time, state, evidence or transcript are
@@ -492,8 +494,12 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                     "text": text,
                 }
             )
-            if not resolution["accepted"]:
+            if resolution["permission_status"] == "denied":
                 system(f"{world['actors'][target]['name']} lùi lại, tránh khỏi cử chỉ của bạn.")
+            elif not resolution["accepted"]:
+                system(
+                    f"{world['actors'][target]['name']} khựng lại, chưa tỏ rõ sự đồng ý trước cử chỉ của bạn."
+                )
             witnesses = [
                 npc_id
                 for npc_id, _ in _perceive(world, next_state, here, kind="interact", target=target)
@@ -689,7 +695,11 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                     "location": next_state["positions"].get(npc_id, ""),
                 }
             compiled_cog = compile_acc_stage(
-                world, next_state, stage="cognition", authorized_by_actor=auth_by_actor
+                world,
+                next_state,
+                stage="cognition",
+                authorized_by_actor=auth_by_actor,
+                branch_id=branch_id,
             )
             for actor in actors:
                 if acc_items := compiled_cog["per_actor"].get(actor["npc_id"]):

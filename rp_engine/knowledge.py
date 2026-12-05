@@ -370,20 +370,22 @@ def reduce_appraisal(
         weights = h.get("feature_weights") or {}
         num = 0.0
         den = 0.0
+        h_matched = False
         for feat, w in weights.items():
             wf = float(w)
             if wf <= 0.0:
                 continue
-            den += wf
             if feat in evidenced_features:
-                any_matched = True
+                h_matched = True
+                den += wf
                 num += wf * min(1.0, max(0.0, float(evidenced_features[feat])))
+        any_matched = any_matched or h_matched
         base_support = (num / den) if den > 0.0 else 0.0
         genre_key = h.get("genre_key")
         tie_bias = 0.0
         if genre_weights and isinstance(genre_key, str) and genre_key in genre_weights:
             tie_bias = min(0.05, max(0.0, float(genre_weights[genre_key]) * 0.05))
-        support = round(min(1.0, base_support + (tie_bias if any_matched else 0.0)), 4)
+        support = round(min(1.0, base_support + (tie_bias if h_matched else 0.0)), 4)
         ranked.append(
             {
                 "id": str(h["id"]),

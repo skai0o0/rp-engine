@@ -508,6 +508,7 @@
       "Giảm mức xoa dịu anger so với nhận lỗi thẳng thắn.",
       "Giữ tâm lý dè chừng và chờ hành động thực tế."
     ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
     "quality_score": 0.90,
     "provenance": "rp-engine-curated-vi-v0.4"
   },

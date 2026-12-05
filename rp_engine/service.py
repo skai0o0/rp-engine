@@ -531,6 +531,9 @@ class TurnService:
         code = "internal_error"
         try:
             async with asyncio.timeout(self.deadline):
+                session_snap = self.store.session(session_id)
+                active_branch_id = session_snap["branch_id"]
+                active_acc = session_snap["state"].get("acc")
                 if retry_of is None or retry_mode == "full":
                     effective_segments = segments
                     if retry_of is not None:
@@ -539,11 +542,11 @@ class TurnService:
                         if not effective_segments:
                             raise TurnError("retry_unavailable")
                     base = self.store.base_state(session_id, gen_id)["state"]
-                    if retry_of is not None:
-                        active_acc = self.store.session(session_id)["state"].get("acc")
-                        if active_acc is not None:
-                            base["acc"] = deepcopy(active_acc)
-                    projected, cognitive_context = project_turn(base, effective_segments)
+                    if retry_of is not None and active_acc is not None:
+                        base["acc"] = deepcopy(active_acc)
+                    projected, cognitive_context = project_turn(
+                        base, effective_segments, branch_id=active_branch_id
+                    )
                     if cognitive_context["actors"]:
                         budgeted_cog, cog_budget = apply_cognition_budget(cognitive_context)
                         budget_metrics.update(cog_budget)
@@ -571,11 +574,20 @@ class TurnService:
                     if not old_plan or not effective_segments or "proposal" not in old_plan:
                         raise TurnError("retry_unavailable")
                     base = self.store.base_state(session_id, gen_id)["state"]
-                    if retry_of is not None:
-                        active_acc = self.store.session(session_id)["state"].get("acc")
-                        if active_acc is not None:
-                            base["acc"] = deepcopy(active_acc)
-                    projected, cognitive_context = project_turn(base, effective_segments)
+                    old_hash = old_plan.get("acc_cognition_hash", "")
+                    if recompile_acc:
+                        current_acc = active_acc or default_acc_config()
+                        if cognition_acc_hash(current_acc) != old_hash:
+                            raise TurnError("acc_cognition_invalidated")
+                        base["acc"] = deepcopy(current_acc)
+                    elif (
+                        isinstance(old_plan.get("state"), dict)
+                        and old_plan["state"].get("acc") is not None
+                    ):
+                        base["acc"] = deepcopy(old_plan["state"]["acc"])
+                    projected, cognitive_context = project_turn(
+                        base, effective_segments, branch_id=active_branch_id
+                    )
                     report("decision")
                     new_state, expression = plan_turn(
                         projected, cognitive_context, old_plan["proposal"]
@@ -651,6 +663,7 @@ class TurnService:
                         step_state,
                         stage="expression",
                         authorized_by_actor=auth_exp,
+                        branch_id=active_branch_id,
                         acc_override=acc_for_expression,
                     )
                     for st in raw_writer_context["steps"]:

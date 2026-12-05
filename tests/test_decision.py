@@ -1,5 +1,6 @@
 from rp_engine.decision import apply_dynamic_updates, arbitrate_speakers, compute_utility
 from rp_engine.world import _world, initial_state, plan_turn, project_turn
+from rp_engine.worlds import load_world
 
 
 def test_utility_formula_and_social_arbiter_bystander_filtering():
@@ -150,6 +151,35 @@ def test_dynamic_updates_clamp_deltas_enforce_boundaries_and_keep_beliefs_unveri
                     "fact_ids": opt["fact_ids"],
                     "target_id": "user",
                     "cue": "Giữ ranh giới, chưa tha thứ ngay.",
+                }
+            ]
+        },
+    )
+    assert "forgive_fully" in expr["steps"][0]["forbidden_outcomes"]
+
+
+def test_forgive_fully_boundary_is_data_driven_not_actor_id_hardcoded():
+    load_world("cafe_rain")
+    state = initial_state("rainy_evening", world_id="cafe_rain")
+    # Pick a non-Bella actor with high autonomy (linh: 0.85) and set high anger.
+    state["relationships"]["linh"]["anger"] = 0.65
+    state["positions"]["user"] = state["positions"]["linh"]
+    projected, cog = project_turn(
+        state, [{"kind": "say", "target": "linh", "text": "Cậu tha thứ cho tôi nhé."}]
+    )
+    opt = next(a for a in cog["actors"] if a["npc_id"] == "linh")["options"][0]
+    _, expr = plan_turn(
+        projected,
+        cog,
+        {
+            "candidates": [
+                {
+                    "npc_id": "linh",
+                    "intent": opt["intent"],
+                    "evidence_ids": opt["evidence_ids"],
+                    "fact_ids": opt["fact_ids"],
+                    "target_id": "user",
+                    "cue": "Vẫn giữ ranh giới, chưa tha thứ.",
                 }
             ]
         },
