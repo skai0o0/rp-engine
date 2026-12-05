@@ -11,13 +11,22 @@ from unicodedata import normalize
 
 from pydantic import ValidationError
 
+from .budget import apply_cognition_budget, apply_expression_budget, compress_old_memories
 from .contracts import CognitiveProposal, ExpressionOutput, RetryRequest, TurnRequest
 from .memory import apply_memory_decay, normalize_memory, record_turn_memories
 from .parser import parse_free_text
 from .providers import ModelResult as Result
 from .providers import ProviderError
 from .store import Store, StoreError
-from .world import _world, mock_proposal, plan_turn, project_turn, public_scene
+from .world import (
+    inventory_view,
+    mock_proposal,
+    plan_turn,
+    project_turn,
+    public_scene,
+    room_items_view,
+)
+from .worlds import world_for_state
 
 log = logging.getLogger(__name__)
 
@@ -41,20 +50,25 @@ class MockBackend:
             pronouns = step.get("pronouns") or {}
             self_term = pronouns.get("self_term", "mình")
             other_term = pronouns.get("other_term", "bạn")
-            text_by_intent = {
-                "acknowledge": f"Ừ, {self_term} nghe rồi.",
-                "explain": f"Chuyện là thế này, {other_term} ạ.",
-                "ask": f"Có chuyện gì vậy {other_term}? Nói cho {self_term} hiểu với.",
-                "respond": f"{self_term.capitalize()} đang nghe đây.",
-                "decline": f"Chưa đâu. Cho {self_term} thêm chút thời gian nhé.",
-                "reassure": f"Nghe vậy {self_term} yên tâm hơn rồi.",
-                "listen": f"Ừ, {self_term} nghe đây.",
-            }
+            forbidden = set(step.get("forbidden_outcomes") or [])
+            if "accept_physical_contact" in forbidden:
+                text = f"Đừng lại gần như vậy, {other_term}. {self_term.capitalize()} không thoải mái đâu."
+            else:
+                text_by_intent = {
+                    "acknowledge": f"Ừ, {self_term} nghe rồi.",
+                    "explain": f"Chuyện là thế này, {other_term} ạ.",
+                    "ask": f"Có chuyện gì vậy {other_term}? Nói cho {self_term} hiểu với.",
+                    "respond": f"{self_term.capitalize()} đang nghe đây.",
+                    "decline": f"Chưa đâu. Cho {self_term} thêm chút thời gian nhé.",
+                    "reassure": f"Nghe vậy {self_term} yên tâm hơn rồi.",
+                    "listen": f"Ừ, {self_term} nghe đây.",
+                }
+                text = text_by_intent[step["intent"]]
             messages.append(
                 {
                     "step_id": step["step_id"],
                     "speaker_id": step["speaker_id"],
-                    "text": text_by_intent[step["intent"]],
+                    "text": text,
                 }
             )
         return Result({"messages": messages}, {"provider": "mock", "model_id": "mock-gemma"})
@@ -140,12 +154,17 @@ def public_generation(gen: dict | None) -> dict | None:
 
 
 def public_session(data: dict) -> dict:
+    state = data["state"]
+    world = world_for_state(state)
     return {
         "id": data["id"],
         "scenario": data["scenario"],
+        "world_id": state.get("world_id", "house"),
         "branch_id": data["branch_id"],
         "version": data["version"],
-        "scene": public_scene(data["state"]),
+        "scene": public_scene(state),
+        "inventory": inventory_view(world, state),
+        "room_items": room_items_view(world, state),
         "messages": data["messages"],
         "branches": data["branches"],
         "active_generation": public_generation(data.get("active_generation")),
@@ -156,6 +175,7 @@ def public_session(data: dict) -> dict:
                 "version": item["version"],
                 "api_calls": item["api_calls"],
                 "can_retry": _has_retryable_plan(item.get("plan")),
+                "can_full_retry": bool(item.get("can_full_retry")),
                 "retry_of": item["retry_of"],
             }
             for item in data.get("turn_history") or []
@@ -165,12 +185,16 @@ def public_session(data: dict) -> dict:
 
 def public_inspector(data: dict) -> dict:
     state = data["state"]
-    world = _world()
+    world = world_for_state(state)
     last_gen = data.get("last_generation")
     seconds = int(state.get("clock_seconds", 0)) % 86400
     clock = f"{seconds // 3600:02}:{seconds % 3600 // 60:02}:{seconds % 60:02}"
 
     memories_raw = state.get("memories") or {}
+    actor_status = state.get("actor_status") or {}
+    activities = state.get("activities") or {}
+    goals_map = state.get("goals") or {}
+
     characters = []
     for npc_id, cfg in world["actors"].items():
         loc_id = state["positions"][npc_id]
@@ -204,6 +228,9 @@ def public_inspector(data: dict) -> dict:
                 "name": cfg["name"],
                 "location": loc_name,
                 "location_id": loc_id,
+                "status": actor_status.get(npc_id, "awake"),
+                "activity": activities.get(npc_id, ""),
+                "goals": deepcopy(goals_map.get(npc_id, [])),
                 "relationships": deepcopy(state["relationships"][npc_id]),
                 "knowledge": knowledge_list,
                 "beliefs": deepcopy((state.get("beliefs") or {}).get(npc_id, [])),
@@ -230,9 +257,13 @@ def public_inspector(data: dict) -> dict:
         last_decision = deepcopy(last_gen["plan"]["expression"].get("trace") or [])
 
     return {
+        "world_id": state.get("world_id", "house"),
         "branch_id": data["branch_id"],
         "version": data["version"],
         "clock": clock,
+        "inventory": inventory_view(world, state),
+        "room_items": room_items_view(world, state),
+        "memory_summaries": len(state.get("memory_summaries") or []),
         "characters": characters,
         "last_decision": last_decision,
         "last_metrics": deepcopy((last_gen or {}).get("metrics") or {}),
@@ -265,6 +296,10 @@ _DECLINE_INVITE_RE = re.compile(
     r"\b(?:tôi|tớ|em|chị|mình)\s+(?:từ chối|không\s+(?:vào|đi|sang|ra)\s+đâu)\b"
 )
 _HOSPITAL_RE = re.compile(r"\b(?:nhập viện|bệnh viện|cấp cứu)\b")
+_ACCEPT_CONTACT_RE = re.compile(
+    r"(?<!không )(?<!chưa )(?<!đừng )(?<!thôi )"
+    r"\b(?:để\s+(?:cậu|anh|em|bạn)\s+(?:nắm|ôm|kéo)|nắm\s+lấy\s+tay\s+(?:cậu|anh|em|bạn)|xích\s+lại\s+gần|kéo\s+lại\s+gần|ôm\s+lấy)\b"
+)
 
 
 def _check_forbidden_outcomes(step: dict, folded_text: str) -> None:
@@ -274,6 +309,8 @@ def _check_forbidden_outcomes(step: dict, folded_text: str) -> None:
     if "forgive_fully" in forbidden and (
         _FORGIVE_RE_1.search(folded_text) or _FORGIVE_RE_2.search(folded_text)
     ):
+        raise TurnError("intent_reversal")
+    if "accept_physical_contact" in forbidden and _ACCEPT_CONTACT_RE.search(folded_text):
         raise TurnError("intent_reversal")
     if (
         "accept_invitation" in forbidden
@@ -334,13 +371,17 @@ class TurnService:
     def submit(
         self, session_id: str, req: TurnRequest | RetryRequest, retry_of: str | None = None
     ) -> dict:
+        retry_mode = getattr(req, "mode", "expression") if retry_of is not None else "expression"
         if isinstance(req, TurnRequest):
             if req.raw_text is not None:
                 base_state = self.store.snapshot_state(
                     session_id, req.branch_id, req.expected_state_version
                 )
                 segments = parse_free_text(
-                    req.raw_text, _world(), base_state, default_target=req.default_target
+                    req.raw_text,
+                    world_for_state(base_state),
+                    base_state,
+                    default_target=req.default_target,
                 )
             else:
                 segments = [
@@ -354,7 +395,7 @@ class TurnService:
             raise TurnError("no_public_intent")
         fingerprint = hashlib.sha256(
             json.dumps(
-                [req.branch_id, req.expected_state_version, retry_of, segments],
+                [req.branch_id, req.expected_state_version, retry_of, retry_mode, segments],
                 sort_keys=True,
                 ensure_ascii=False,
             ).encode()
@@ -366,9 +407,13 @@ class TurnService:
             req.expected_state_version,
             fingerprint,
             retry_of,
+            input_segments=segments if retry_of is None else None,
+            retry_mode=retry_mode,
         )
         if created:
-            task = asyncio.create_task(self._run(session_id, gen["id"], segments, retry_of))
+            task = asyncio.create_task(
+                self._run(session_id, gen["id"], segments, retry_of, retry_mode)
+            )
             self.tasks[task] = (session_id, gen["id"])
             task.add_done_callback(lambda done: self.tasks.pop(done, None))
         return gen
@@ -385,29 +430,45 @@ class TurnService:
                 self.store.fail(session_id, gen_id, "interrupted")
 
     async def _run(
-        self, session_id: str, gen_id: str, segments: list[dict], retry_of: str | None
+        self,
+        session_id: str,
+        gen_id: str,
+        segments: list[dict],
+        retry_of: str | None,
+        retry_mode: str = "expression",
     ) -> None:
         calls = 0
         mark = monotonic()
         stage = "queued"
         metrics: dict = {}
+        budget_metrics: dict = {}
 
         def report(next_stage: str) -> None:
             nonlocal stage
             stage = next_stage
             metrics["elapsed_ms"] = int((monotonic() - mark) * 1000)
+            if budget_metrics:
+                metrics["budget"] = dict(budget_metrics)
             self.store.progress(session_id, gen_id, stage=stage, api_calls=calls, metrics=metrics)
 
         code = "internal_error"
         try:
             async with asyncio.timeout(self.deadline):
-                if retry_of is None:
+                if retry_of is None or retry_mode == "full":
+                    effective_segments = segments
+                    if retry_of is not None:
+                        saved = self.store.generation(session_id, gen_id)
+                        effective_segments = saved.get("input_segments")
+                        if not effective_segments:
+                            raise TurnError("retry_unavailable")
                     base = self.store.base_state(session_id, gen_id)["state"]
-                    projected, cognitive_context = project_turn(base, segments)
+                    projected, cognitive_context = project_turn(base, effective_segments)
                     if cognitive_context["actors"]:
+                        budgeted_cog, cog_budget = apply_cognition_budget(cognitive_context)
+                        budget_metrics.update(cog_budget)
                         calls += 1
                         report("cognition")
-                        reply = await self.backend.cognize(cognitive_context)
+                        reply = await self.backend.cognize(budgeted_cog)
                         metrics["cognition"] = _metrics(reply.metrics)
                         report("decision")
                         proposal = CognitiveProposal.model_validate(reply.payload).model_dump()
@@ -415,8 +476,25 @@ class TurnService:
                         report("decision")
                         proposal = {"candidates": []}
                     new_state, expression = plan_turn(projected, cognitive_context, proposal)
-                    plan = {"state": new_state, "expression": expression}
+                    plan = {"state": new_state, "expression": expression, "proposal": proposal}
                     self.store.save_plan(session_id, gen_id, plan)
+                elif retry_mode == "decision":
+                    saved = self.store.generation(session_id, gen_id)
+                    old_plan = saved.get("plan")
+                    effective_segments = saved.get("input_segments")
+                    if not old_plan or not effective_segments or "proposal" not in old_plan:
+                        raise TurnError("retry_unavailable")
+                    base = self.store.base_state(session_id, gen_id)["state"]
+                    projected, cognitive_context = project_turn(base, effective_segments)
+                    report("decision")
+                    new_state, expression = plan_turn(
+                        projected, cognitive_context, old_plan["proposal"]
+                    )
+                    plan = {
+                        "state": new_state,
+                        "expression": expression,
+                        "proposal": old_plan["proposal"],
+                    }
                 else:
                     plan = self.store.generation(session_id, gen_id).get("plan")
                     if not plan:
@@ -424,7 +502,7 @@ class TurnService:
 
                 # No transcript, full world payload, or deterministic disclosure sent to writer.
                 expression = plan["expression"]
-                writer_context = {
+                raw_writer_context = {
                     "steps": [
                         {
                             k: deepcopy(v)
@@ -434,7 +512,12 @@ class TurnService:
                         for step in expression["steps"]
                     ]
                 }
+                writer_context, exp_budget = apply_expression_budget(raw_writer_context)
                 if expression["steps"]:
+                    budget_metrics["expression_tokens_est"] = exp_budget["expression_tokens_est"]
+                    budget_metrics["trimmed_layers"] = (
+                        budget_metrics.get("trimmed_layers", 0) + exp_budget["trimmed_layers"]
+                    )
                     calls += 1
                     report("expression")
                     reply = await self.backend.express(writer_context)
@@ -459,14 +542,16 @@ class TurnService:
                     self.store.base_state(session_id, gen_id)["state"].get("clock_seconds", 0)
                 )
                 elapsed_seconds = max(0, int(committed_state.get("clock_seconds", 0)) - base_clock)
+                world = world_for_state(committed_state)
                 record_turn_memories(
-                    _world(),
+                    world,
                     committed_state,
                     user_entries=expression.get("user_entries") or [],
                     npc_steps=expression["steps"],
                     npc_texts=npc_texts,
                 )
                 apply_memory_decay(committed_state, elapsed_seconds)
+                compress_old_memories(committed_state)
                 self.store.finish(session_id, gen_id, committed_state, batch)
                 return
         except asyncio.CancelledError:

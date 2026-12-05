@@ -1,6 +1,8 @@
-"""Local Utility AI, Social Arbiter, and dynamic state updates (0 LLM calls)."""
+"""Local Utility AI, Social Arbiter, Action Resolution, and Provenance Updates (0 LLM calls)."""
 
 from __future__ import annotations
+
+from unicodedata import normalize
 
 
 def compute_utility(
@@ -72,6 +74,128 @@ def relationship_mood(rel: dict) -> str:
     return ", ".join(parts) if parts else "trung lập"
 
 
+def resolve_physical_agency(
+    world: dict,
+    state: dict,
+    npc_id: str,
+    action_text: str,
+) -> dict:
+    """Resolve physical contact / agency actions against NPC temperament and emotions."""
+    actor_cfg = world["actors"][npc_id]
+    personality = actor_cfg.get("personality") or {}
+    rel = (state.get("relationships") or {}).get(npc_id, {})
+
+    anger = float(rel.get("anger", 0.0))
+    trust = float(rel.get("trust", 0.5))
+    autonomy = float(personality.get("autonomy", 0.5))
+    agreeableness = float(personality.get("agreeableness", 0.5))
+    status = (state.get("actor_status") or {}).get(npc_id, "awake")
+
+    resistance = 0.40 * anger + 0.35 * autonomy + 0.25 * (1.0 - trust) - 0.15 * agreeableness
+    if status == "busy":
+        resistance += 0.10
+
+    if resistance >= 0.45:
+        return {
+            "accepted": False,
+            "outcome": "resisted",
+            "resolution_action": "pull_away",
+            "resistance": round(resistance, 4),
+            "forbidden_outcomes": ["accept_physical_contact", "forgive_fully"],
+            "action_text": action_text,
+        }
+    return {
+        "accepted": True,
+        "outcome": "accepted",
+        "resolution_action": "accept",
+        "resistance": round(resistance, 4),
+        "forbidden_outcomes": [],
+        "action_text": action_text,
+    }
+
+
+def check_world_truth_contradiction(world: dict, proposition: str) -> str | None:
+    """Return matching world_truths ID if a claim/belief contradicts an established world truth."""
+    folded = normalize("NFC", proposition).casefold()
+    for truth_id, cfg in (world.get("world_truths") or {}).items():
+        for kw in cfg.get("contradicts_keywords") or []:
+            if normalize("NFC", kw).casefold() in folded:
+                return truth_id
+    return None
+
+
+def record_belief_with_provenance(
+    world: dict,
+    state: dict,
+    npc_id: str,
+    proposition: str,
+    *,
+    source: str,
+    source_chain: list[str],
+    confidence: float,
+    evidence_ids: list[str],
+) -> dict:
+    """Record or update an NPC belief with source provenance without mutating world truths."""
+    cleaned = proposition.strip()
+    conf = round(min(1.0, max(0.0, float(confidence))), 2)
+    conflict_truth = check_world_truth_contradiction(world, cleaned)
+
+    # Only mark verified_false if this NPC already possesses confirmed contradictory facts/memories;
+    # otherwise remain 'unverified' with world_truth_conflict noted for world-level audit.
+    npc_known_facts = set((state.get("knowledge") or {}).get(npc_id, {}).keys())
+    has_witnessed_truth = False
+    if conflict_truth is not None:
+        truth_cfg = (world.get("world_truths") or {}).get(conflict_truth) or {}
+        linked_facts = set(truth_cfg.get("linked_facts") or [])
+        if linked_facts & npc_known_facts:
+            has_witnessed_truth = True
+        else:
+            for mem in (state.get("memories") or {}).values():
+                if npc_id in mem.get("witnesses", []) and mem.get("fact_id") in linked_facts:
+                    has_witnessed_truth = True
+                    break
+    truth_status = (
+        "verified_false" if (conflict_truth is not None and has_witnessed_truth) else "unverified"
+    )
+
+    beliefs_map = state.setdefault("beliefs", {})
+    npc_beliefs = beliefs_map.setdefault(npc_id, [])
+    existing = next(
+        (b for b in npc_beliefs if b["proposition"].casefold() == cleaned.casefold()),
+        None,
+    )
+    if existing is not None:
+        existing["confidence"] = conf
+        existing["truth_status"] = truth_status
+        existing["evidence_ids"] = list(evidence_ids)
+        existing["source"] = source
+        existing_chain = list(existing.get("source_chain") or [])
+        for entry in source_chain:
+            if entry not in existing_chain:
+                existing_chain.append(entry)
+        existing["source_chain"] = existing_chain
+        if conflict_truth is not None:
+            existing["contradicts_world_truth"] = conflict_truth
+        record = existing
+    else:
+        record = {
+            "id": f"b_t{state['turn']}_{len(npc_beliefs) + 1}",
+            "proposition": cleaned,
+            "confidence": conf,
+            "truth_status": truth_status,
+            "source": source,
+            "source_chain": list(source_chain),
+            "evidence_ids": list(evidence_ids),
+        }
+        if conflict_truth is not None:
+            record["contradicts_world_truth"] = conflict_truth
+        npc_beliefs.append(record)
+
+    if len(npc_beliefs) > 16:
+        del npc_beliefs[:-16]
+    return record
+
+
 def apply_dynamic_updates(
     world: dict,
     state: dict,
@@ -106,36 +230,21 @@ def apply_dynamic_updates(
         if actual_delta != 0.0:
             applied[metric] = round(applied.get(metric, 0.0) + actual_delta, 2)
 
-    beliefs_map = state.setdefault("beliefs", {})
-    npc_beliefs = beliefs_map.setdefault(npc_id, [])
+    evidence_ids = list(candidate.get("evidence_ids") or [])
     for item in candidate.get("belief_proposals") or []:
         proposition = str(item.get("proposition", "")).strip()
         if not proposition:
             continue
-        confidence = round(min(1.0, max(0.0, float(item.get("confidence", 0.5)))), 2)
-        existing = next(
-            (b for b in npc_beliefs if b["proposition"].casefold() == proposition.casefold()),
-            None,
+        record_belief_with_provenance(
+            world,
+            state,
+            npc_id,
+            proposition,
+            source=f"t{state['turn']}",
+            source_chain=[world["player"]["id"]],
+            confidence=float(item.get("confidence", 0.5)),
+            evidence_ids=evidence_ids,
         )
-        evidence_ids = list(candidate.get("evidence_ids") or [])
-        if existing is not None:
-            existing["confidence"] = confidence
-            existing["truth_status"] = "unverified"
-            existing["evidence_ids"] = evidence_ids
-            existing["source"] = f"t{state['turn']}"
-        else:
-            npc_beliefs.append(
-                {
-                    "id": f"b_t{state['turn']}_{len(npc_beliefs) + 1}",
-                    "proposition": proposition,
-                    "confidence": confidence,
-                    "truth_status": "unverified",
-                    "source": f"t{state['turn']}",
-                    "evidence_ids": evidence_ids,
-                }
-            )
-    if len(npc_beliefs) > 16:
-        del npc_beliefs[:-16]
 
     questions = state.setdefault("open_questions", {}).setdefault(npc_id, {})
     existing_texts = {q["text"].casefold() for q in questions.values()}

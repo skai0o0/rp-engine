@@ -10,7 +10,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .contracts import RetryRequest, SessionCreate, SwitchRequest, TurnRequest
+from .contracts import (
+    RetryRequest,
+    SessionCreate,
+    SessionImportRequest,
+    SwitchRequest,
+    TurnRequest,
+)
 from .service import (
     Backend,
     MockBackend,
@@ -22,6 +28,7 @@ from .service import (
 )
 from .store import Store, StoreError
 from .world import initial_state
+from .worlds import list_worlds, resolve_world_for_scenario
 
 SAFE_JSON = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 LOCAL_ORIGINS = {
@@ -72,7 +79,7 @@ def create_app(
         finally:
             await app.state.service.close()
 
-    app = FastAPI(title="RP Engine", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="RP Engine", version="0.3.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.middleware("http")
@@ -130,14 +137,47 @@ def create_app(
     async def health():
         return {"status": "ok", "mode": app.state.mode}
 
+    @app.get(router + "/worlds")
+    async def read_worlds():
+        return {"worlds": list_worlds()}
+
+    @app.get(router + "/sessions")
+    async def read_sessions():
+        return {"sessions": app.state.service.store.list_sessions()}
+
     @app.post(router + "/sessions", status_code=201)
     async def new_session(body: SessionCreate):
         store = app.state.service.store
-        return public_session(store.create_session(body.scenario, initial_state(body.scenario)))
+        try:
+            state = initial_state(body.scenario, body.world_id)
+        except ValueError:
+            return error_response("unknown_world", 422)
+        return public_session(store.create_session(body.scenario, state))
+
+    @app.post(router + "/sessions/import", status_code=201)
+    async def import_session(body: SessionImportRequest):
+        store = app.state.service.store
+        try:
+            _, resolved_world = resolve_world_for_scenario(
+                body.scenario, body.world_id or body.state.get("world_id")
+            )
+        except ValueError:
+            return error_response("unknown_world", 422)
+        imported_state = {**body.state, "world_id": resolved_world, "scenario": body.scenario}
+        return public_session(store.import_session(body.scenario, imported_state, body.messages))
 
     @app.get(router + "/sessions/{session_id}")
     async def read_session(session_id: str):
         return public_session(app.state.service.store.session(session_id))
+
+    @app.delete(router + "/sessions/{session_id}")
+    async def remove_session(session_id: str):
+        app.state.service.store.delete_session(session_id)
+        return {"deleted": True, "id": session_id}
+
+    @app.get(router + "/sessions/{session_id}/export")
+    async def export_session(session_id: str):
+        return app.state.service.store.export_session(session_id)
 
     @app.get(router + "/sessions/{session_id}/inspector")
     async def read_inspector(session_id: str):

@@ -1,4 +1,6 @@
 {
+  "id": "house",
+  "name": "Ngôi nhà chung",
   "format": "rp-engine-world-v0.1",
   "clock_seconds": 68400,
   "player": {"id": "user", "name": "Bạn"},
@@ -17,6 +19,26 @@
   "scenarios": {
     "golden": {"kitchen_door": "closed"},
     "locked": {"kitchen_door": "locked"}
+  },
+  "scenario_labels": {
+    "golden": "Kịch bản vàng",
+    "locked": "Cửa bếp bị khóa"
+  },
+  "items": {
+    "kitchen_key": {"name": "Chìa khóa bếp", "location": "private_room", "unlocks": "kitchen_door"}
+  },
+  "initial_activities": {"alice": "relaxing", "bella": "cooking", "celine": "reading"},
+  "initial_goals": {
+    "alice": [{"id": "g_alice_1", "text": "Giúp hòa giải giữa người chơi và Bella", "priority": 0.70, "status": "active"}],
+    "bella": [{"id": "g_bella_1", "text": "Nấu xong bữa tối và giữ ranh giới cảm xúc", "priority": 0.75, "status": "active"}],
+    "celine": [{"id": "g_celine_1", "text": "Tìm hiểu vì sao mọi người căng thẳng", "priority": 0.65, "status": "active", "resolve_on_fact": "birthday_missed"}]
+  },
+  "world_truths": {
+    "bella_no_crush_celine": {
+      "text": "Bella chỉ xem Celine như em gái cùng nhà.",
+      "truth_status": "verified_true",
+      "contradicts_keywords": ["bella thích celine", "bella yêu celine"]
+    }
   },
   "positions": {"user": "living_room", "alice": "living_room", "bella": "kitchen", "celine": "private_room"},
   "actors": {
@@ -109,7 +131,7 @@
       ]
     }
   },
-  "durations": {"open": 5, "close": 5, "move": 15, "say": 20, "emote": 10, "invite": 5, "look": 5, "wait": 15},
+  "durations": {"open": 5, "close": 5, "move": 15, "say": 20, "emote": 10, "invite": 5, "look": 5, "wait": 15, "take": 5, "drop": 5, "use": 5, "interact": 10},
   "topics": {
     "ask_about_bella": {
       "target": "alice", "text": "Bella sao vậy? Từ sáng đến giờ cô ấy cứ tránh mặt tôi."

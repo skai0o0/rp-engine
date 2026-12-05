@@ -153,3 +153,38 @@ test("free-text mode strips thoughts, Live Inspector toggles scope, and historic
   await expect(page.getByText("2 nhánh", { exact: true })).toBeVisible();
   await expect(metrics(page).getByText("v1", { exact: true })).toBeVisible();
 });
+
+test("multi-world cafe_rain inventory unlock, saved sessions manager, and full retry mode", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByText("Mô phỏng", { exact: true })).toBeVisible();
+  await page.getByLabel("Kịch bản", { exact: true }).selectOption("rainy_evening");
+  await page.getByRole("button", { name: "Mở phiên", exact: true }).click();
+  await expect(scene(page).getByRole("heading", { name: "Quầy pha chế" })).toBeVisible();
+  await expect(scene(page).getByText("Chìa khóa kho", { exact: true })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Nhập tự do" }).click();
+  await page.getByLabel("Nội dung tự do").fill('*nhặt chìa khóa kho, mở khóa cửa kho, mở cửa kho* "Chào Minh!"');
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await expect(scene(page).getByText("Đang mở", { exact: true }).first()).toBeVisible();
+
+  const inspectorPanel = page.getByRole("region", { name: "Live Inspector" });
+  await expect(inspectorPanel.getByText("Mục tiêu (1)").first()).toBeVisible();
+  await expect(inspectorPanel.getByText("Giữ quán ổn định trong chiều mưa")).toBeVisible();
+  await inspectorPanel.getByRole("tab", { name: "Quyết định" }).click();
+  await expect(inspectorPanel.getByText("Budget", { exact: true })).toBeVisible();
+
+  await page.getByLabel("Chế độ thử lại").selectOption("full");
+  await page.getByRole("button", { name: "Thử lại lượt đã chọn" }).click();
+  await expect(page.getByText("2 nhánh", { exact: true })).toBeVisible();
+  await expect(metrics(page).getByText("2", { exact: true })).toBeVisible();
+
+  await page.getByLabel("Kịch bản", { exact: true }).selectOption("golden");
+  await page.getByRole("button", { name: "Phiên mới", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Mở phiên mới" }).click();
+  await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
+
+  await page.getByLabel("Chọn phiên đã lưu").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Mở phiên đã lưu" }).click();
+  await expect(scene(page).getByRole("heading", { name: "Quầy pha chế" })).toBeVisible();
+});

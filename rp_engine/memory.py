@@ -1,12 +1,15 @@
-"""ACL-filtered SQLite FTS5 episodic memory engine (0 extra LLM calls)."""
+"""ACL-filtered Hybrid Memory RAG: SQLite FTS5 + Semantic Cosine + RRF (0 generative LLM calls)."""
 
 from __future__ import annotations
 
+import hashlib
 import math
+import os
 import re
 import sqlite3
+import zlib
 from contextlib import closing
-from unicodedata import normalize
+from unicodedata import category, normalize
 
 _STOPWORDS = frozenset(
     {
@@ -88,6 +91,40 @@ _STOPWORDS = frozenset(
 )
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
+# Deterministic semantic concept dimensions (240..247) for Vietnamese RP themes.
+_CONCEPT_CLUSTERS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (
+        240,
+        (
+            "gian",
+            "tranh mat",
+            "xa lanh",
+            "lanh nhat",
+            "bo qua",
+            "buon",
+            "that hua",
+            "khong den",
+            "tai sao",
+            "sao vay",
+        ),
+    ),
+    (241, ("sinh nhat", "loi hua", "hua", "hom qua", "du tiec", "that hua")),
+    (242, ("benh vien", "nhap vien", "cap cuu", "me", "om", "khoe", "on roi")),
+    (243, ("xin loi", "tha thu", "lam hoa", "thong cam", "thoi gian", "khong can")),
+    (244, ("dong cua", "dep tiem", "sang quan", "tin don", "nghe don", "hop dong", "thue quan")),
+    (245, ("nau", "mon", "com", "bep", "ca phe", "pha che", "thom")),
+    (246, ("moi", "vao day", "gap", "cung")),
+    (247, ("khoa", "chia khoa", "cua", "mo khoa", "kho")),
+)
+
+_GOOGLE_EMBED_CACHE: dict[str, list[float]] = {}
+
+
+def _fold(text: str) -> str:
+    decomposed = normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    stripped = "".join(ch for ch in decomposed if category(ch) != "Mn")
+    return " ".join(stripped.casefold().split())
+
 
 def _fts_tokens(query_text: str) -> list[str]:
     folded = normalize("NFC", query_text).casefold()
@@ -99,6 +136,72 @@ def _fts_tokens(query_text: str) -> list[str]:
         if len(seen) >= 12:
             break
     return seen
+
+
+def _semantic_vector(text: str) -> dict[int, float]:
+    """Build a deterministic 256-dim L2-normalized sparse vector for Vietnamese text."""
+    folded = _fold(text)
+    if not folded:
+        return {}
+    vec: dict[int, float] = {}
+    padded = f" {folded} "
+    for idx, phrases in _CONCEPT_CLUSTERS:
+        hits = sum(1 for phrase in phrases if phrase in padded)
+        if hits:
+            vec[idx] = 2.5 * hits
+
+    compact = folded.replace(" ", "_")
+    for n in (3, 4):
+        if len(compact) >= n:
+            for i in range(len(compact) - n + 1):
+                gram = compact[i : i + n]
+                bucket = zlib.crc32(gram.encode("utf-8")) % 240
+                vec[bucket] = vec.get(bucket, 0.0) + 1.0
+
+    norm = math.sqrt(sum(v * v for v in vec.values()))
+    if norm <= 0.0:
+        return {}
+    return {k: v / norm for k, v in vec.items()}
+
+
+def _cosine_sparse(a: dict[int, float], b: dict[int, float]) -> float:
+    if not a or not b:
+        return 0.0
+    if len(a) > len(b):
+        a, b = b, a
+    return sum(val * b[idx] for idx, val in a.items() if idx in b)
+
+
+def _google_embedding(text: str) -> list[float] | None:
+    """Opt-in cached Google text embedding lookup (only when RP_EMBEDDING_MODE=google)."""
+    if os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower() != "google":
+        return None
+    key = os.environ.get("GOOGLE_AI_STUDIO_API_KEY", "").strip()
+    if not key:
+        return None
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if digest in _GOOGLE_EMBED_CACHE:
+        return _GOOGLE_EMBED_CACHE[digest]
+    try:
+        from google import genai
+
+        with genai.Client(enterprise=False, api_key=key) as client:
+            res = client.models.embed_content(model="gemini-embedding-001", contents=text)
+            vals = list(res.embeddings[0].values)
+            if vals:
+                _GOOGLE_EMBED_CACHE[digest] = vals
+                return vals
+    except Exception:  # noqa: BLE001 - safe fallback to deterministic local semantic vector
+        return None
+    return None
+
+
+def _cosine_dense(a: list[float], b: list[float]) -> float:
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    if na <= 0.0 or nb <= 0.0:
+        return 0.0
+    return sum(x * y for x, y in zip(a, b, strict=True)) / (na * nb)
 
 
 def _clock_str(clock_seconds: int) -> str:
@@ -115,7 +218,7 @@ def _dedupe(items: list[str]) -> list[str]:
 
 
 def normalize_memory(mem_id: str, raw: dict, world: dict) -> dict:
-    """Normalize both V0.1 minimal memory fixtures and V0.2 episodic memory records."""
+    """Normalize V0.1/V0.2/V0.3 episodic memory & summary records."""
     fact_id = raw.get("fact_id")
     content = raw.get("content")
     if not content and fact_id and fact_id in world.get("fact_catalog", {}):
@@ -153,13 +256,17 @@ def retrieve_memories(
     limit: int = 5,
     recent_limit: int = 2,
 ) -> list[dict]:
-    """Pre-filter memories by Knowledge ACL (`witnesses`), then rank via SQLite FTS5."""
+    """Pre-filter memories + summaries by Knowledge ACL (`witnesses`), then fuse FTS5 + Semantic via RRF."""
     memories = state.get("memories") or {}
     eligible = [
         normalize_memory(mem_id, raw, world)
         for mem_id, raw in memories.items()
         if npc_id in raw.get("witnesses", [])
     ]
+    for summary in state.get("memory_summaries") or []:
+        if npc_id in summary.get("witnesses", []):
+            eligible.append(normalize_memory(summary["id"], summary, world))
+
     if not eligible:
         return []
 
@@ -197,11 +304,37 @@ def retrieve_memories(
             raw_bm25 = abs(float(rank))
             lexical_scores[mem_id] = raw_bm25 / (1.0 + raw_bm25)
 
+    # Channel 2: Semantic cosine similarity on ACL-eligible pool
+    semantic_scores: dict[str, float] = {}
+    cleaned_query = query_text.strip()
+    if cleaned_query:
+        dense_q = _google_embedding(cleaned_query)
+        q_vec = _semantic_vector(cleaned_query)
+        for mem in eligible:
+            doc_text = " | ".join([mem["content"], *mem["retrieval_questions"]])
+            if dense_q is not None and (dense_d := _google_embedding(doc_text)) is not None:
+                sim = _cosine_dense(dense_q, dense_d)
+            else:
+                sim = _cosine_sparse(q_vec, _semantic_vector(doc_text))
+            if sim > 0.05:
+                semantic_scores[mem["id"]] = sim
+
+    # Reciprocal Rank Fusion (RRF, k=60)
+    rrf_scores: dict[str, float] = {}
+    lex_ranked = sorted(lexical_scores, key=lambda mid: (-lexical_scores[mid], mid))
+    sem_ranked = sorted(semantic_scores, key=lambda mid: (-semantic_scores[mid], mid))
+    for rank_idx, mid in enumerate(lex_ranked, 1):
+        rrf_scores[mid] = rrf_scores.get(mid, 0.0) + 1.0 / (60.0 + rank_idx)
+    for rank_idx, mid in enumerate(sem_ranked, 1):
+        rrf_scores[mid] = rrf_scores.get(mid, 0.0) + 1.0 / (60.0 + rank_idx)
+    max_rrf = 2.0 / 61.0
+
     def score_of(mem: dict) -> float:
         recency = max(0.0, 1.0 - min(current_turn - mem["turn"], 20) / 20.0)
-        if mem["id"] in lexical_scores:
+        if mem["id"] in rrf_scores:
+            rrf_norm = min(1.0, rrf_scores[mem["id"]] / max_rrf)
             return (
-                0.55 * lexical_scores[mem["id"]]
+                0.55 * rrf_norm
                 + 0.15 * mem["importance"]
                 + 0.10 * mem["emotional_intensity"]
                 + 0.10 * recency
@@ -214,17 +347,14 @@ def retrieve_memories(
             + 0.20 * mem["recall_strength"]
         )
 
-    ranked_ids = [
-        mem_id
-        for mem_id, _ in sorted(
-            lexical_scores.items(),
-            key=lambda item: (-score_of(by_id[item[0]]), -by_id[item[0]]["turn"], item[0]),
-        )
-    ]
+    ranked_ids = sorted(
+        rrf_scores,
+        key=lambda mid: (-score_of(by_id[mid]), -by_id[mid]["turn"], mid),
+    )
     recent_ids = [
         mem["id"]
         for mem in sorted(
-            [m for m in eligible if m["turn"] > 0],
+            [m for m in eligible if m["turn"] > 0 and not str(m["id"]).startswith("mem_sum_")],
             key=lambda m: (-m["turn"], m["id"]),
         )[:recent_limit]
     ]
@@ -236,7 +366,7 @@ def retrieve_memories(
         if len(chosen_ids) >= limit:
             break
 
-    # Backfill remaining slots with highest-importance ACL-eligible memories (e.g. initial memory).
+    # Backfill remaining slots with highest-scoring ACL-eligible memories.
     if len(chosen_ids) < limit:
         rest = sorted(
             (mem for mem in eligible if mem["id"] not in chosen_ids),
@@ -364,7 +494,7 @@ def record_turn_memories(
 
 
 def apply_memory_decay(state: dict, elapsed_seconds: int) -> None:
-    """Apply gentle half-life decay to episodic V0.2 memories without deleting records."""
+    """Apply gentle half-life decay to episodic memories without deleting records."""
     if elapsed_seconds <= 0:
         return
     base_half_life = 3 * 86400.0

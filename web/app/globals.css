@@ -183,7 +183,10 @@ textarea::placeholder { color: var(--soft); opacity: 1; }
 .tab-pill { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 5px 10px; border: 1px solid var(--control-border); border-radius: 7px; background: var(--panel-muted); color: var(--muted); font-size: .8rem; font-weight: 600; }
 .tab-pill.active, .tab-pill[aria-selected="true"], .tab-pill[aria-pressed="true"] { background: var(--gold-surface); color: var(--gold); border-color: #ae8b4f; }
 .history-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; margin-block-start: 4px; }
-.history-retry select { flex: 1 1 150px; min-width: 0; max-width: 240px; }
+.history-retry select { flex: 1 1 130px; min-width: 0; max-width: 210px; }
+.session-manager { display: grid; gap: 10px; }
+.session-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.session-actions .button { flex: 1 1 auto; }
 .inspector-tabs { margin-block-end: 12px; }
 .inspector-stack { display: grid; gap: 12px; }
 .inspector-card { border: 1px solid var(--border); background: var(--panel-muted); border-radius: 10px; padding: 11px 12px; display: grid; gap: 9px; min-width: 0; }

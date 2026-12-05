@@ -1,0 +1,232 @@
+{
+  "id": "cafe_rain",
+  "name": "Quán cà phê chiều mưa",
+  "format": "rp-engine-world-v0.3",
+  "clock_seconds": 61200,
+  "player": {"id": "user", "name": "Bạn"},
+  "locations": {
+    "counter": {"name": "Quầy pha chế"},
+    "window_table": {"name": "Bàn cửa sổ"},
+    "back_storage": {"name": "Kho sau"}
+  },
+  "edges": [
+    {"ends": ["counter", "window_table"]},
+    {"ends": ["counter", "back_storage"], "door_id": "storage_door"}
+  ],
+  "doors": {"storage_door": {"name": "Cửa kho"}},
+  "scenarios": {
+    "rainy_evening": {
+      "label": "Chiều mưa rơi",
+      "doors": {"storage_door": "locked"}
+    }
+  },
+  "items": {
+    "storage_key": {
+      "name": "Chìa khóa kho",
+      "location": "counter",
+      "unlocks": "storage_door"
+    }
+  },
+  "positions": {
+    "user": "counter",
+    "minh": "counter",
+    "linh": "window_table",
+    "khanh": "window_table"
+  },
+  "actors": {
+    "minh": {
+      "name": "Minh",
+      "age": 31,
+      "accepts_invites": true,
+      "initial_status": "awake",
+      "initial_activity": "brewing_coffee",
+      "initial_goals": [
+        {
+          "id": "g_minh_1",
+          "text": "Giữ quán ổn định trong chiều mưa",
+          "priority": 0.7,
+          "status": "active",
+          "resolve_on_fact": "lease_renewed"
+        }
+      ],
+      "soul": "Chủ quán cà phê điềm đạm, coi trọng sự thật và giữ chữ tín với khách quen.",
+      "voice": "Ấm áp, bình tĩnh, trả lời rõ ràng và không hùa theo tin đồn.",
+      "pronouns": {
+        "user": ["tôi", "bạn"],
+        "linh": ["tôi", "bạn"],
+        "khanh": ["tôi", "cậu"],
+        "default": ["tôi", "bạn"]
+      },
+      "personality": {
+        "autonomy": 0.70,
+        "agreeableness": 0.75,
+        "empathy": 0.75,
+        "curiosity": 0.55,
+        "patience": 0.85,
+        "talkativeness": 0.65,
+        "emotional_regulation": 0.85
+      },
+      "decision_weights": {
+        "goal_alignment": 0.30,
+        "emotional_alignment": 0.20,
+        "social_benefit": 0.35,
+        "cost_avoidance": 0.15
+      },
+      "boundaries": [
+        "Không bịa thông tin tài chính hay tin đồn ngoài sự thật đã biết",
+        "Giữ quyền riêng tư kho sau trừ khi người chơi có chìa khóa hợp lệ"
+      ]
+    },
+    "linh": {
+      "name": "Linh",
+      "age": 27,
+      "accepts_invites": false,
+      "initial_status": "busy",
+      "initial_activity": "writing_chapter",
+      "initial_goals": [
+        {
+          "id": "g_linh_1",
+          "text": "Hoàn thành chương truyện trước 18 giờ",
+          "priority": 0.85,
+          "status": "active"
+        }
+      ],
+      "soul": "Nhà văn trẻ nhạy cảm, thích quan sát lặng lẽ bên khung cửa sổ khi trời mưa.",
+      "voice": "Ngắn gọn, nhẹ nhàng nhưng giữ ranh giới khi đang tập trung viết.",
+      "pronouns": {
+        "user": ["mình", "bạn"],
+        "minh": ["mình", "bạn"],
+        "khanh": ["mình", "bạn"],
+        "default": ["mình", "bạn"]
+      },
+      "personality": {
+        "autonomy": 0.85,
+        "agreeableness": 0.50,
+        "empathy": 0.65,
+        "curiosity": 0.60,
+        "patience": 0.65,
+        "talkativeness": 0.40,
+        "emotional_regulation": 0.75
+      },
+      "decision_weights": {
+        "goal_alignment": 0.35,
+        "emotional_alignment": 0.25,
+        "social_benefit": 0.20,
+        "cost_avoidance": 0.20
+      },
+      "boundaries": [
+        "Không bỏ dở việc viết khi chưa xong hoặc chưa được gọi trực tiếp",
+        "Giữ khoảng cách lịch sự với người mới"
+      ]
+    },
+    "khanh": {
+      "name": "Khánh",
+      "age": 28,
+      "accepts_invites": true,
+      "initial_status": "awake",
+      "initial_activity": "chatting",
+      "initial_goals": [
+        {
+          "id": "g_khanh_1",
+          "text": "Hỏi thăm chuyện quán sắp đóng cửa",
+          "priority": 0.65,
+          "status": "active",
+          "resolve_on_question": "q_shop_rumor"
+        }
+      ],
+      "soul": "Bạn cũ hay nghe ngóng chuyện phố phường, tò mò nhưng sẵn sàng nghe đính chính.",
+      "voice": "Thân mật, sôi nổi, hay đặt câu hỏi để kiểm chứng tin đồn.",
+      "pronouns": {
+        "user": ["tớ", "cậu"],
+        "minh": ["tôi", "anh"],
+        "linh": ["mình", "bạn"],
+        "default": ["tớ", "cậu"]
+      },
+      "personality": {
+        "autonomy": 0.55,
+        "agreeableness": 0.75,
+        "empathy": 0.60,
+        "curiosity": 0.90,
+        "patience": 0.45,
+        "talkativeness": 0.85,
+        "emotional_regulation": 0.55
+      },
+      "decision_weights": {
+        "goal_alignment": 0.25,
+        "emotional_alignment": 0.25,
+        "social_benefit": 0.35,
+        "cost_avoidance": 0.15
+      },
+      "boundaries": [
+        "Không khẳng định tin đồn chưa kiểm chứng là sự thật tuyệt đối"
+      ]
+    }
+  },
+  "relationships": {
+    "minh": {"anger": 0.05, "trust": 0.75, "concern": 0.25},
+    "linh": {"anger": 0.10, "trust": 0.60, "curiosity": 0.45},
+    "khanh": {"anger": 0.05, "trust": 0.80, "concern": 0.40, "curiosity": 0.85}
+  },
+  "world_truths": {
+    "shop_staying_open": {
+      "text": "Quán cà phê vẫn tiếp tục hoạt động bình thường, không đóng cửa.",
+      "truth_status": "verified_true",
+      "linked_facts": ["lease_renewed"],
+      "contradicts_keywords": ["đóng cửa", "dẹp tiệm", "sang quán"]
+    }
+  },
+  "initial_beliefs": {
+    "minh": [],
+    "linh": [],
+    "khanh": [
+      {
+        "id": "b_rumor_close",
+        "proposition": "Nghe đồn quán cà phê này cuối tháng sẽ đóng cửa.",
+        "confidence": 0.75,
+        "truth_status": "unverified",
+        "source": "rumor",
+        "source_chain": ["người quen ngoài phố"]
+      }
+    ]
+  },
+  "fact_catalog": {
+    "lease_renewed": {
+      "text": "Minh vừa gia hạn hợp đồng thuê quán thêm hai năm.",
+      "truth_status": "confirmed"
+    }
+  },
+  "initial_facts": {
+    "lease_renewed": ["minh", "linh"]
+  },
+  "initial_memories": {
+    "mem_cafe_01": {
+      "fact_id": "lease_renewed",
+      "witnesses": ["minh", "linh"],
+      "retrieval_questions": [
+        "Quán có sắp đóng cửa không?",
+        "Hợp đồng thuê quán thế nào?"
+      ]
+    }
+  },
+  "activities": [
+    {"at": 61260, "npc_id": "khanh", "route": ["window_table", "counter"], "activity": "checking_bar"},
+    {"at": 61320, "npc_id": "linh", "status": "awake", "activity": "resting"}
+  ],
+  "durations": {
+    "open": 5,
+    "close": 5,
+    "move": 15,
+    "say": 20,
+    "emote": 10,
+    "invite": 5,
+    "look": 5,
+    "wait": 15,
+    "take": 5,
+    "drop": 5,
+    "use": 5,
+    "interact": 10
+  },
+  "topics": {},
+  "schedule": [],
+  "reactions": []
+}

@@ -5,25 +5,58 @@ export const dynamic = "force-dynamic";
 
 const id = /^[\w-]{1,128}$/;
 const errors = new Set([
-  "stale_version", "stale_branch", "branch_mismatch", "session_not_found", "generation_not_found",
-  "generation_in_progress", "generation_not_running", "plan_conflict", "retry_unavailable",
-  "branch_not_found", "invalid_request", "no_public_intent", "idempotency_conflict",
-  "request_id_conflict", "payload_too_large", "json_required", "intent_reversal",
+  "stale_version",
+  "stale_branch",
+  "branch_mismatch",
+  "session_not_found",
+  "generation_not_found",
+  "generation_in_progress",
+  "generation_not_running",
+  "plan_conflict",
+  "retry_unavailable",
+  "branch_not_found",
+  "invalid_request",
+  "no_public_intent",
+  "idempotency_conflict",
+  "request_id_conflict",
+  "payload_too_large",
+  "json_required",
+  "intent_reversal",
+  "missing_item",
+  "unknown_world",
+  "unknown_scenario",
 ]);
 
 function match(parts: string[], method: string) {
   const [resource, session, area, name, action] = parts;
-  if (parts.length === 1) return resource === (method === "GET" ? "health" : "sessions");
-  if (resource !== "sessions" || !id.test(session)) return false;
-  if (method === "GET") {
-    return parts.length === 2 ||
-      (parts.length === 3 && area === "inspector") ||
-      (area === "generations" && id.test(name) &&
-        (parts.length === 4 || (parts.length === 5 && action === "stream")));
+  if (parts.length === 1) {
+    if (method === "GET") return resource === "health" || resource === "worlds" || resource === "sessions";
+    if (method === "POST") return resource === "sessions";
+    return false;
   }
-  return (parts.length === 3 && area === "turns") ||
-    (parts.length === 4 && area === "branches" && name === "switch") ||
-    (parts.length === 5 && area === "generations" && id.test(name) && action === "retry");
+  if (resource !== "sessions") return false;
+  if (parts.length === 2) {
+    if (method === "POST") return session === "import";
+    if (method === "GET" || method === "DELETE") return id.test(session);
+    return false;
+  }
+  if (!id.test(session)) return false;
+  if (method === "GET") {
+    return (
+      (parts.length === 3 && (area === "inspector" || area === "export")) ||
+      (area === "generations" &&
+        id.test(name) &&
+        (parts.length === 4 || (parts.length === 5 && action === "stream")))
+    );
+  }
+  if (method === "POST") {
+    return (
+      (parts.length === 3 && area === "turns") ||
+      (parts.length === 4 && area === "branches" && name === "switch") ||
+      (parts.length === 5 && area === "generations" && id.test(name) && action === "retry")
+    );
+  }
+  return false;
 }
 
 const cache = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -43,10 +76,16 @@ function allowedOrigin(request: NextRequest): string | null {
     const configured = process.env.RP_WEB_TAILNET_ORIGIN;
     if (!configured) return null;
     const tailnet = new URL(configured);
-    if (tailnet.protocol !== "https:" || !tailnet.hostname.endsWith(".ts.net") ||
-        configured !== tailnet.origin) return null;
+    if (
+      tailnet.protocol !== "https:" ||
+      !tailnet.hostname.endsWith(".ts.net") ||
+      configured !== tailnet.origin
+    )
+      return null;
     return host.toLowerCase() === tailnet.host ? tailnet.origin : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 function sameOrigin(request: NextRequest, expected: string) {
@@ -68,7 +107,10 @@ async function boundedBody(request: NextRequest): Promise<string | null> {
     const { value, done } = await reader.read();
     if (done) return chunks.join("") + decoder.decode();
     size += value.byteLength;
-    if (size > maxBody) { void reader.cancel().catch(() => {}); return null; }
+    if (size > maxBody) {
+      void reader.cancel().catch(() => {});
+      return null;
+    }
     chunks.push(decoder.decode(value, { stream: true }));
   }
 }
@@ -83,7 +125,10 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
   try {
     let body: string | undefined;
     if (request.method === "POST") {
-      if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+      if (
+        request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !==
+        "application/json"
+      ) {
         return reject(415, "json_required");
       }
       const decoded = await boundedBody(request);
@@ -94,22 +139,35 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
     const url = new URL(`/api/v1/${path.map(encodeURIComponent).join("/")}`, backend);
     const upstream = await fetch(url, {
       method: request.method,
-      headers: stream ? { Accept: "text/event-stream" } : { Accept: "application/json", "Content-Type": "application/json" },
+      headers: stream
+        ? { Accept: "text/event-stream" }
+        : { Accept: "application/json", "Content-Type": "application/json" },
       body,
       cache: "no-store",
       redirect: "error",
-      signal: stream ? request.signal : AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]),
+      signal: stream
+        ? request.signal
+        : AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]),
     });
     if (!upstream.ok) {
       const error = await upstream.json().catch(() => null);
       const code: unknown = error?.detail?.code;
-      return reject(upstream.status, typeof code === "string" && errors.has(code) ? code : "request_failed");
+      return reject(
+        upstream.status,
+        typeof code === "string" && errors.has(code) ? code : "request_failed"
+      );
     }
     const contentType = upstream.headers.get("content-type") || "";
     if (stream) {
-      if (!contentType.startsWith("text/event-stream") || !upstream.body) return reject(502, "invalid_response");
+      if (!contentType.startsWith("text/event-stream") || !upstream.body)
+        return reject(502, "invalid_response");
       return new Response(upstream.body, {
-        headers: { "X-Content-Type-Options": "nosniff", "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-store, no-transform", "X-Accel-Buffering": "no" },
+        headers: {
+          "X-Content-Type-Options": "nosniff",
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-store, no-transform",
+          "X-Accel-Buffering": "no",
+        },
       });
     }
     if (!contentType.startsWith("application/json")) return reject(502, "invalid_response");
@@ -121,3 +179,4 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
 
 export const GET = proxy;
 export const POST = proxy;
+export const DELETE = proxy;

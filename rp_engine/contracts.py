@@ -6,6 +6,7 @@ Key = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_.:-]{1,80}$")]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
 Intent = Literal["acknowledge", "explain", "ask", "respond", "decline", "reassure", "listen"]
+Volume = Literal["whisper", "normal", "shout"]
 
 
 class Contract(BaseModel):
@@ -13,37 +14,78 @@ class Contract(BaseModel):
 
 
 class Segment(Contract):
-    kind: Literal["open", "close", "move", "say", "emote", "thought", "wait", "invite", "look"]
+    kind: Literal[
+        "open",
+        "close",
+        "move",
+        "say",
+        "emote",
+        "thought",
+        "wait",
+        "invite",
+        "look",
+        "take",
+        "drop",
+        "use",
+        "interact",
+    ]
     target: Key | None = None
     text: Text | None = None
     topic: Key | None = None
+    volume: Volume | None = None
 
     @model_validator(mode="after")
     def check_fields(self):
-        if self.kind in {"open", "close", "move", "invite"} and not self.target:
+        if (
+            self.kind in {"open", "close", "move", "invite", "take", "drop", "use"}
+            and not self.target
+        ):
             raise ValueError("target is required")
+        if self.kind == "interact" and (not self.target or not self.text):
+            raise ValueError("target and text are required")
         if self.kind in {"say", "emote", "thought"} and not self.text:
             raise ValueError("text is required")
-        if self.text and self.kind not in {"say", "emote", "thought"}:
+        if self.text and self.kind not in {"say", "emote", "thought", "interact"}:
             raise ValueError("text is not allowed for physical actions")
         if self.topic and self.kind != "say":
             raise ValueError("topic is only allowed on dialogue")
+        if self.volume is not None and self.kind != "say":
+            raise ValueError("volume is only allowed on dialogue")
         if self.target and self.kind in {"thought", "wait", "look"}:
             raise ValueError("target is not allowed")
         return self
 
 
 class SessionCreate(Contract):
-    scenario: Literal["golden", "locked"] = "golden"
+    scenario: Key = "golden"
+    world_id: Key | None = None
 
 
 class RetryRequest(Contract):
     client_request_id: Key
     expected_state_version: int = Field(ge=0)
     branch_id: Key
+    mode: Literal["expression", "decision", "full"] = "expression"
 
 
-class TurnRequest(RetryRequest):
+class SessionImportRequest(Contract):
+    scenario: Key = "golden"
+    world_id: Key | None = None
+    state: dict
+    messages: list[dict] = Field(default_factory=list, max_length=2000)
+
+    @model_validator(mode="after")
+    def check_state(self):
+        for required in ("turn", "clock_seconds", "positions", "doors", "relationships"):
+            if required not in self.state:
+                raise ValueError(f"state missing required key: {required}")
+        return self
+
+
+class TurnRequest(Contract):
+    client_request_id: Key
+    expected_state_version: int = Field(ge=0)
+    branch_id: Key
     segments: list[Segment] | None = Field(default=None, min_length=1, max_length=12)
     raw_text: Text | None = None
     default_target: Key | None = None

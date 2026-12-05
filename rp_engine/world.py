@@ -1,18 +1,25 @@
-"""Deterministic V0.1 world projection (S1) and expression planning (S2).
+"""Deterministic world projection (S1) and expression planning (S2).
 
 Only the trusted service should retain snapshots and transcript. A provider gets
 Cognition's scoped evidence or Expression's approved steps, never a snapshot.
 """
 
-import json
+from __future__ import annotations
+
 from copy import deepcopy
-from functools import cache
 from itertools import pairwise
-from pathlib import Path
 from unicodedata import normalize
 
-from .decision import arbitrate_speakers, relationship_mood
+from .decision import (
+    arbitrate_speakers,
+    check_world_truth_contradiction,
+    record_belief_with_provenance,
+    relationship_mood,
+    resolve_physical_agency,
+)
+from .living import advance_living_world, update_goals
 from .memory import recent_witnessed_dialogue, retrieve_memories
+from .worlds import load_world, resolve_world_for_scenario, scenario_doors, world_for_state
 
 _INTENTS = ("acknowledge", "explain", "ask", "respond", "decline", "reassure", "listen")
 
@@ -25,32 +32,57 @@ class ProposalError(ValueError):
         super().__init__(code)
 
 
-@cache
-def _world() -> dict:
-    path = Path(__file__).with_name("data") / "house.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+def _world(world_id: str | None = None) -> dict:
+    return load_world(world_id or "house")
 
 
-def initial_state(scenario: str = "golden") -> dict:
-    world = _world()
-    if scenario not in world["scenarios"]:
-        raise ValueError(f"Unknown world scenario: {scenario!r}")
+def initial_state(scenario: str = "golden", world_id: str | None = None) -> dict:
+    world, resolved_world_id = resolve_world_for_scenario(scenario, world_id)
+    user_id = world["player"]["id"]
+    actors = world.get("actors", {})
+
+    initial_activities = dict(world.get("initial_activities") or {})
+    actor_status = {}
+    for npc_id, cfg in actors.items():
+        actor_status[npc_id] = str(cfg.get("initial_status") or "awake")
+        if npc_id not in initial_activities and cfg.get("initial_activity"):
+            initial_activities[npc_id] = cfg["initial_activity"]
+
+    initial_goals = {}
+    top_goals = world.get("initial_goals") or {}
+    for npc_id, cfg in actors.items():
+        raw_goals = top_goals.get(npc_id) or cfg.get("initial_goals") or []
+        initial_goals[npc_id] = deepcopy(raw_goals)
+
+    item_locations = {
+        item_id: info["location"]
+        for item_id, info in (world.get("items") or {}).items()
+        if "location" in info
+    }
+
     state = {
+        "world_id": resolved_world_id,
         "scenario": scenario,
         "turn": 0,
         "clock_seconds": world["clock_seconds"],
         "positions": dict(world["positions"]),
-        "doors": dict(world["scenarios"][scenario]),
+        "doors": scenario_doors(world, scenario),
+        "inventory": {user_id: []},
+        "item_locations": item_locations,
+        "actor_status": actor_status,
+        "activities": initial_activities,
+        "goals": initial_goals,
         "relationships": deepcopy(world["relationships"]),
         "facts": {},
         "claims": {},
         "knowledge": {actor: {} for actor in world["positions"]},
-        "beliefs": deepcopy(world.get("initial_beliefs", {actor: [] for actor in world["actors"]})),
-        "memories": deepcopy(world["initial_memories"]),
-        "open_questions": {actor: {} for actor in world["actors"]},
+        "beliefs": deepcopy(world.get("initial_beliefs") or {actor: [] for actor in actors}),
+        "memories": deepcopy(world.get("initial_memories") or {}),
+        "memory_summaries": [],
+        "open_questions": {actor: {} for actor in actors},
         "recent_log": [],
     }
-    for fact_id, witnesses in world["initial_facts"].items():
+    for fact_id, witnesses in (world.get("initial_facts") or {}).items():
         _record_fact(world, state, fact_id, "initial", witnesses)
     return state
 
@@ -78,8 +110,65 @@ def _present(world: dict, state: dict) -> list[str]:
     return [actor for actor in world["actors"] if state["positions"][actor] == here]
 
 
+def _perceive(
+    world: dict,
+    state: dict,
+    speaker_loc: str,
+    *,
+    kind: str,
+    target: str | None,
+    volume: str = "normal",
+) -> list[tuple[str, bool]]:
+    """Return [(npc_id, audible_adjacent)] allowed to perceive this event."""
+    positions = state["positions"]
+    actor_status = state.get("actor_status") or {}
+    receivers: list[tuple[str, bool]] = []
+    for npc_id in world["actors"]:
+        loc = positions[npc_id]
+        status = actor_status.get(npc_id, "awake")
+        if loc == speaker_loc:
+            if status == "sleeping":
+                if kind == "say" and volume == "shout":
+                    actor_status[npc_id] = "awake"
+                    receivers.append((npc_id, False))
+                continue
+            if kind == "say" and volume == "whisper" and target is not None and target != npc_id:
+                continue
+            if status == "busy" and target != npc_id and volume != "shout":
+                continue
+            receivers.append((npc_id, False))
+        elif (
+            kind == "say"
+            and volume == "shout"
+            and status != "sleeping"
+            and _passage(world, state, speaker_loc, loc) == "open"
+        ):
+            receivers.append((npc_id, True))
+    return receivers
+
+
+def room_items_view(world: dict, state: dict) -> list[dict]:
+    user = world["player"]["id"]
+    here = state["positions"][user]
+    items_cfg = world.get("items") or {}
+    return [
+        {"id": item_id, "name": items_cfg.get(item_id, {}).get("name", item_id)}
+        for item_id, loc in (state.get("item_locations") or {}).items()
+        if loc == here
+    ]
+
+
+def inventory_view(world: dict, state: dict) -> list[dict]:
+    user = world["player"]["id"]
+    items_cfg = world.get("items") or {}
+    held = (state.get("inventory") or {}).get(user, [])
+    return [
+        {"id": item_id, "name": items_cfg.get(item_id, {}).get("name", item_id)} for item_id in held
+    ]
+
+
 def public_scene(state: dict) -> dict:
-    world = _world()
+    world = world_for_state(state)
     here = state["positions"][world["player"]["id"]]
     seconds = state["clock_seconds"] % 86400
     return {
@@ -148,7 +237,7 @@ def _record_fact(
 
 def _apply_schedule(world: dict, state: dict, previous_seconds: int) -> None:
     # Autonomous fixture routes happen at the turn boundary, after all speech.
-    for entry in world["schedule"]:
+    for entry in world.get("schedule") or []:
         actor = entry["npc_id"]
         if not previous_seconds < entry["at"] <= state["clock_seconds"]:
             continue
@@ -172,11 +261,20 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
     touched. Speech after failed movement/opening is conservatively considered
     dependent until an independent look/wait or successful move resets it.
     """
-    world = _world()
+    world = world_for_state(state)
     next_state = deepcopy(state)
     next_state["turn"] += 1
     user = world["player"]["id"]
     positions = next_state["positions"]
+    user_inv = next_state.setdefault("inventory", {}).setdefault(user, [])
+    item_locs = next_state.setdefault(
+        "item_locations",
+        {
+            iid: info["location"]
+            for iid, info in (world.get("items") or {}).items()
+            if "location" in info
+        },
+    )
     events, transcript, user_entries = [], [], []
     evidence = {actor: [] for actor in world["actors"]}
     blocked_by = None
@@ -198,6 +296,7 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
         events.append(event)
         event_id = event["id"]
         duration = world["durations"][kind]
+
         if kind == "open":
             door = next(
                 (
@@ -207,16 +306,36 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                 ),
                 None,
             )
-            if door is None or door[1] == "locked":
-                event["outcome"] = "locked" if door else "unreachable"
+            if door is None:
+                event["outcome"] = "unreachable"
                 blocked_by = event_id
-                system("Cửa đang khóa." if door else "Không có cửa đó ở đây.")
+                system("Không có cửa đó ở đây.")
+            elif door[1] == "locked":
+                door_id, _ = door
+                matching_key = next(
+                    (
+                        iid
+                        for iid in user_inv
+                        if (world.get("items") or {}).get(iid, {}).get("unlocks") == door_id
+                    ),
+                    None,
+                )
+                if matching_key is not None:
+                    next_state["doors"][door_id] = "open"
+                    blocked_by = None
+                    name = world["doors"][door_id]["name"]
+                    system(f"Bạn mở khóa và mở {name.lower()}.")
+                else:
+                    event["outcome"] = "locked"
+                    blocked_by = event_id
+                    system("Cửa đang khóa.")
             else:
                 door_id, status = door
                 next_state["doors"][door_id] = "open"
                 blocked_by = None
                 name = world["doors"][door_id]["name"]
                 system(f"{name} đã mở." if status == "open" else f"Bạn mở {name.lower()}.")
+
         elif kind == "close":
             door = next(
                 (
@@ -236,6 +355,7 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                 blocked_by = None
                 name = world["doors"][door_id]["name"]
                 system(f"{name} đã đóng." if status == "closed" else f"Bạn đóng {name.lower()}.")
+
         elif kind == "move":
             status = _passage(world, next_state, here, target)
             if status == "open":
@@ -252,6 +372,69 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                     if status != "unreachable"
                     else "Không có lối đi trực tiếp đến đó."
                 )
+
+        elif kind == "take":
+            item_cfg = (world.get("items") or {}).get(target) if isinstance(target, str) else None
+            if blocked_by:
+                event.update(outcome="blocked", caused_by=blocked_by)
+            elif not item_cfg:
+                event["outcome"] = "unreachable"
+                blocked_by = event_id
+                system("Không thấy vật phẩm đó.")
+            elif target in user_inv:
+                event["outcome"] = "already_held"
+                system(f"Bạn đã cầm {item_cfg['name'].lower()} rồi.")
+            elif item_locs.get(target) != here:
+                event["outcome"] = "unreachable"
+                blocked_by = event_id
+                system("Không thấy vật phẩm đó ở đây.")
+            else:
+                del item_locs[target]
+                user_inv.append(target)
+                blocked_by = None
+                system(f"Bạn nhặt {item_cfg['name'].lower()}.")
+
+        elif kind == "drop":
+            item_cfg = (world.get("items") or {}).get(target) if isinstance(target, str) else None
+            if not item_cfg or target not in user_inv:
+                event["outcome"] = "missing_item"
+                system("Bạn không cầm vật phẩm đó.")
+            else:
+                user_inv.remove(target)
+                item_locs[target] = here
+                system(f"Bạn đặt {item_cfg['name'].lower()} xuống.")
+
+        elif kind == "use":
+            item_cfg = (world.get("items") or {}).get(target) if isinstance(target, str) else None
+            if blocked_by:
+                event.update(outcome="blocked", caused_by=blocked_by)
+            elif not item_cfg or target not in user_inv:
+                event["outcome"] = "missing_item"
+                blocked_by = event_id
+                system("Bạn chưa có vật phẩm đó.")
+            else:
+                unlocks = item_cfg.get("unlocks")
+                matching_door = next(
+                    (
+                        door_id
+                        for _, door_id, _ in _exits(world, next_state, here)
+                        if door_id == unlocks
+                    ),
+                    None,
+                )
+                if matching_door is None:
+                    event["outcome"] = "unreachable"
+                    blocked_by = event_id
+                    system("Không thể dùng vật phẩm đó ở đây.")
+                else:
+                    door_name = world["doors"][matching_door]["name"]
+                    blocked_by = None
+                    if next_state["doors"].get(matching_door) == "locked":
+                        next_state["doors"][matching_door] = "closed"
+                        system(f"Bạn mở khóa {door_name.lower()}.")
+                    else:
+                        system(f"{door_name} không bị khóa.")
+
         elif kind == "invite":
             actor = world["actors"].get(target) if isinstance(target, str) else None
             remote = positions.get(target) if actor else None
@@ -267,7 +450,8 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                 evidence[target].append({**event, "target": target})
                 action = "nhận lời mời" if actor["accepts_invites"] else "từ chối lời mời"
                 system(f"{actor['name']} {action}.")
-        elif kind == "say":
+
+        elif kind == "interact":
             text = segment.get("text")
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
@@ -275,8 +459,61 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
             if not isinstance(text, str) or not text.strip():
                 event["outcome"] = "empty"
                 continue
-            witnesses = _present(world, next_state)
-            if target is not None and target not in witnesses:
+            present_actors = _present(world, next_state)
+            if not isinstance(target, str) or target not in present_actors:
+                event["outcome"] = "unreachable"
+                system("Người đó không có mặt ở đây.")
+                continue
+            resolution = resolve_physical_agency(world, next_state, target, text)
+            event["requires_resolution"] = True
+            event["resolution_action"] = resolution["resolution_action"]
+            event["outcome"] = resolution["outcome"]
+            transcript.append(
+                {
+                    "role": "user",
+                    "speaker_id": user,
+                    "speaker": world["player"]["name"],
+                    "kind": "action",
+                    "text": text,
+                }
+            )
+            if not resolution["accepted"]:
+                system(f"{world['actors'][target]['name']} lùi lại, tránh khỏi cử chỉ của bạn.")
+            witnesses = [
+                npc_id
+                for npc_id, _ in _perceive(world, next_state, here, kind="interact", target=target)
+            ]
+            user_entries.append(
+                {"kind": "emote", "text": text, "witnesses": witnesses, "location": here}
+            )
+            for actor in witnesses:
+                scoped = {
+                    **event,
+                    "text": text,
+                    "direct": actor == target,
+                    "resolution_accepted": resolution["accepted"],
+                    "extra_forbidden": list(resolution["forbidden_outcomes"]),
+                }
+                evidence[actor].append(scoped)
+
+        elif kind == "say":
+            text = segment.get("text")
+            volume = segment.get("volume") or "normal"
+            if volume not in {"whisper", "normal", "shout"}:
+                volume = "normal"
+            if blocked_by:
+                event.update(outcome="blocked", caused_by=blocked_by)
+                continue
+            if not isinstance(text, str) or not text.strip():
+                event["outcome"] = "empty"
+                continue
+            receivers = _perceive(world, next_state, here, kind="say", target=target, volume=volume)
+            present_actors = _present(world, next_state)
+            if (
+                target is not None
+                and target not in present_actors
+                and not any(npc_id == target for npc_id, _ in receivers)
+            ):
                 event["outcome"] = "unreachable"
                 system("Người được gọi không có mặt.")
                 continue
@@ -288,11 +525,12 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                     "text": text,
                 }
             )
+            witnesses = [npc_id for npc_id, _ in receivers]
             user_entries.append(
                 {"kind": "say", "text": text, "witnesses": list(witnesses), "location": here}
             )
             topic = segment.get("topic")
-            topic_rule = world["topics"].get(topic) if isinstance(topic, str) else None
+            topic_rule = world.get("topics", {}).get(topic) if isinstance(topic, str) else None
             # A client topic is only a hint; apply authored semantics to the preset line itself.
             if (
                 topic_rule is None
@@ -309,12 +547,41 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                         relationship[field] = round(
                             min(1.0, max(0.0, relationship[field] + adjustment)), 2
                         )
+            if not topic_rule and (conflict_truth := check_world_truth_contradiction(world, text)):
+                next_state["claims"].setdefault(
+                    f"claim_{event_id}",
+                    {
+                        "text": text,
+                        "truth_status": "unverified",
+                        "source_id": event_id,
+                        "witnesses": [user, *witnesses],
+                        "world_truth_conflict": conflict_truth,
+                    },
+                )
+                for actor in witnesses:
+                    record_belief_with_provenance(
+                        world,
+                        next_state,
+                        actor,
+                        text,
+                        source=event_id,
+                        source_chain=[user],
+                        confidence=0.35,
+                        evidence_ids=[event_id],
+                    )
             duration = topic_rule.get("duration", duration)
-            for actor in witnesses:
-                scoped = {**event, "text": text, "direct": target in (None, actor)}
+            for actor, adj in receivers:
+                scoped = {
+                    **event,
+                    "text": text,
+                    "volume": volume,
+                    "direct": target in (None, actor),
+                    **({"audible_adjacent": True} if adj else {}),
+                }
                 if topic is not None:
                     scoped["topic"] = topic
                 evidence[actor].append(scoped)
+
         elif kind == "emote":
             text = segment.get("text")
             if blocked_by:
@@ -337,18 +604,26 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                     "text": text,
                 }
             )
+            perceiving = [
+                npc_id
+                for npc_id, _ in _perceive(world, next_state, here, kind="emote", target=target)
+            ]
             user_entries.append(
-                {"kind": "emote", "text": text, "witnesses": list(witnesses), "location": here}
+                {"kind": "emote", "text": text, "witnesses": list(perceiving), "location": here}
             )
-            for actor in witnesses:
+            for actor in perceiving:
                 scoped = {**event, "text": text, "direct": target in (None, actor)}
                 evidence[actor].append(scoped)
+
         elif kind in ("look", "wait"):
             blocked_by = None
             system("Bạn quan sát xung quanh." if kind == "look" else "Bạn đợi một lúc.")
+
         next_state["clock_seconds"] += duration
 
     _apply_schedule(world, next_state, state["clock_seconds"])
+    advance_living_world(world, next_state, state["clock_seconds"])
+    update_goals(world, next_state)
     actors, options = _scope(world, next_state, evidence)
     memory_ids = {actor["npc_id"]: [m["id"] for m in actor["memories"]] for actor in actors}
     context = {"events": events, "actors": actors}
@@ -396,12 +671,12 @@ def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
                         }
                     )
                 continue
-            if not visible:
+            if not visible and not item.get("audible_adjacent"):
                 continue
             matching = (
                 [
                     r
-                    for r in world["reactions"]
+                    for r in world.get("reactions", [])
                     if r["npc_id"] == npc_id and _matches(item, r, state["knowledge"][npc_id])
                 ]
                 if item["kind"] == "say"
@@ -418,23 +693,18 @@ def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
                     for rule in matching
                 )
             elif item["direct"] or item.get("topic") not in world.get("topics", {}):
-                # No automatic semantic lookup or authority for arbitrary speech/emotes.
+                # No automatic semantic lookup or authority for arbitrary speech/emotes/interactions.
                 heard = {
                     "event_id": item["id"],
                     "speaker_id": user,
                     "text": item["text"] if len(item["text"]) <= 400 else item["text"][:399] + "…",
                 }
                 direct = bool(item["direct"])
-                per_actor.extend(
-                    {
-                        "intent": intent,
-                        "evidence_id": item["id"],
-                        "heard_speech": heard,
-                        "is_preset": False,
-                        "directly_addressed": direct,
-                        "priority": 1 if direct else -1,
-                    }
-                    for intent in (
+                extra_forbidden = list(item.get("extra_forbidden") or [])
+                intents = (
+                    ("decline", "respond", "reassure")
+                    if item["kind"] == "interact" and not item.get("resolution_accepted", True)
+                    else (
                         "respond",
                         "acknowledge",
                         "ask",
@@ -443,6 +713,18 @@ def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
                         "listen",
                         "decline",
                     )
+                )
+                per_actor.extend(
+                    {
+                        "intent": intent,
+                        "evidence_id": item["id"],
+                        "heard_speech": heard,
+                        "is_preset": False,
+                        "directly_addressed": direct,
+                        "priority": 1 if direct else -1,
+                        **({"forbidden_outcomes": extra_forbidden} if extra_forbidden else {}),
+                    }
+                    for intent in intents
                 )
         if per_actor:
             opts[npc_id] = per_actor
@@ -481,33 +763,39 @@ def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
             for qid, q in (state.get("open_questions", {}).get(npc_id) or {}).items()
             if q.get("status") == "open"
         ]
-        actors.append(
-            {
-                "npc_id": npc_id,
-                "name": world["actors"][npc_id]["name"],
-                "directly_addressed": any(opt.get("directly_addressed", True) for opt in per_actor),
-                "relationship": deepcopy(state["relationships"][npc_id]),
-                "boundaries": list(world["actors"][npc_id].get("boundaries") or []),
-                "memories": memories,
-                "beliefs": beliefs,
-                "open_questions": open_qs,
-                "evidence": evidence[npc_id],
-                "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
-                "options": [
-                    {
-                        "intent": option["intent"],
-                        "evidence_ids": [option["evidence_id"]],
-                        "fact_ids": list(option.get("fact_ids", [])),
-                        **(
-                            {"after": {key: option["after"][key] for key in ("npc_id", "intent")}}
-                            if option.get("after")
-                            else {}
-                        ),
-                    }
-                    for option in per_actor
-                ],
-            }
-        )
+        goals = [
+            {"id": g["id"], "text": g["text"], "priority": g.get("priority", 0.5)}
+            for g in (state.get("goals") or {}).get(npc_id, [])
+            if g.get("status") == "active"
+        ]
+        actor_entry = {
+            "npc_id": npc_id,
+            "name": world["actors"][npc_id]["name"],
+            "directly_addressed": any(opt.get("directly_addressed", True) for opt in per_actor),
+            "relationship": deepcopy(state["relationships"][npc_id]),
+            "boundaries": list(world["actors"][npc_id].get("boundaries") or []),
+            "memories": memories,
+            "beliefs": beliefs,
+            "open_questions": open_qs,
+            "evidence": evidence[npc_id],
+            "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
+            "options": [
+                {
+                    "intent": option["intent"],
+                    "evidence_ids": [option["evidence_id"]],
+                    "fact_ids": list(option.get("fact_ids", [])),
+                    **(
+                        {"after": {key: option["after"][key] for key in ("npc_id", "intent")}}
+                        if option.get("after")
+                        else {}
+                    ),
+                }
+                for option in per_actor
+            ],
+        }
+        if goals:
+            actor_entry["goals"] = goals
+        actors.append(actor_entry)
     return actors, deepcopy(opts)
 
 
@@ -615,7 +903,7 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
     The provider-facing context is not an authorization source. Its options can
     be edited or redacted without expanding what S1 will let a speaker do.
     """
-    world = _world()
+    world = world_for_state(projected)
     turn = projected.get("_turn")
     if turn is None:
         raise ValueError("plan_turn requires a projected turn")
@@ -635,7 +923,7 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
         actor = world["actors"][npc_id]
         intent = option["intent"]
         audience = [user, *(actor_id for actor_id in present if actor_id != npc_id)]
-        if npc_id not in present:  # an adjacent refusal is directed only to the inviter
+        if npc_id not in present:  # an adjacent refusal or shout response targets user directly
             audience = [user]
         if option.get("is_preset", True):
             addressee = option.get("address", user)
@@ -714,6 +1002,7 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
                 followup = option["followup_question"]
                 questions[followup["id"]] = {"text": followup["text"], "status": "open"}
         steps.append(step)
+    update_goals(world, state)
     return state, {
         "steps": steps,
         "transcript": deepcopy(turn["transcript"]),

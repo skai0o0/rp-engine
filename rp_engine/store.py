@@ -1,4 +1,4 @@
-"""SQLite checkpoints and branch heads for the single-worker turn engine.
+"""SQLite checkpoints, branch heads, and session persistence for the turn engine.
 
 A generation pins an immutable S0 snapshot at claim time. S2 and progress are
 written independently, so model calls never hold a transaction open and a
@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS generations (
     result_branch_id TEXT,
     result_version INTEGER,
     retry_of TEXT REFERENCES generations(id),
+    retry_mode TEXT NOT NULL DEFAULT 'expression',
     status TEXT NOT NULL CHECK (status IN ('running', 'committed', 'failed')),
     stage TEXT NOT NULL CHECK (stage IN (
         'queued', 'cognition', 'decision', 'expression', 'validation', 'committed', 'failed'
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS generations (
     api_calls INTEGER NOT NULL DEFAULT 0 CHECK (api_calls >= 0),
     error TEXT,
     plan TEXT,
+    input_segments TEXT,
     metrics TEXT NOT NULL DEFAULT '{}',
     UNIQUE (session_id, request_id),
     FOREIGN KEY (session_id, expected_branch_id) REFERENCES branches(session_id, id),
@@ -103,6 +105,15 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             with db:
                 db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "COMMIT;")
+            cols = {row["name"] for row in db.execute("PRAGMA table_info(generations)").fetchall()}
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if "input_segments" not in cols:
+                    db.execute("ALTER TABLE generations ADD COLUMN input_segments TEXT")
+                if "retry_mode" not in cols:
+                    db.execute(
+                        "ALTER TABLE generations ADD COLUMN retry_mode TEXT NOT NULL DEFAULT 'expression'"
+                    )
 
     def _open(self) -> sqlite3.Connection:
         db = sqlite3.connect(
@@ -188,11 +199,15 @@ class Store:
                 "api_calls",
                 "error",
                 "retry_of",
+                "retry_mode",
             )
         }
         result["branch_id"] = attempt["result_branch_id"] or attempt["expected_branch_id"]
         result["committed_version"] = attempt["result_version"]
         result["plan"] = json.loads(attempt["plan"]) if attempt["plan"] is not None else None
+        result["input_segments"] = (
+            json.loads(attempt["input_segments"]) if attempt["input_segments"] is not None else None
+        )
         result["metrics"] = json.loads(attempt["metrics"])
         return result
 
@@ -224,7 +239,7 @@ class Store:
                 break
             parent_ver = row["parent_version"] or 0
             gens = db.execute(
-                """SELECT id, result_version, result_branch_id, status, api_calls, retry_of, plan
+                """SELECT id, result_version, result_branch_id, status, api_calls, retry_of, plan, input_segments
                    FROM generations
                    WHERE session_id = ? AND status = 'committed'
                      AND result_branch_id = ? AND result_version > ? AND result_version <= ?
@@ -246,6 +261,7 @@ class Store:
                         "api_calls": gen["api_calls"],
                         "retry_of": gen["retry_of"],
                         "plan": json.loads(gen["plan"]) if gen["plan"] is not None else None,
+                        "can_full_retry": gen["input_segments"] is not None,
                     }
                 )
         return history
@@ -279,17 +295,77 @@ class Store:
             "turn_history": self._branch_history(db, session_id, branch_id, version),
         }
 
-    def create_session(self, scenario: str, state: dict) -> dict:
+    def create_session(
+        self, scenario: str, state: dict, messages: list[dict] | None = None
+    ) -> dict:
         session_id, branch_id = uuid4().hex, uuid4().hex
         state_json = _json(state)
+        messages_json = _json(messages if messages is not None else [])
         with self._transaction(write=True) as db:
             db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (session_id, scenario, branch_id))
             db.execute(
                 "INSERT INTO branches (id, session_id, label, version) VALUES (?, ?, 'Main', 0)",
                 (branch_id, session_id),
             )
-            db.execute("INSERT INTO snapshots VALUES (?, 0, ?, '[]')", (branch_id, state_json))
+            db.execute(
+                "INSERT INTO snapshots VALUES (?, 0, ?, ?)",
+                (branch_id, state_json, messages_json),
+            )
             return self._session_view(db, session_id)
+
+    def list_sessions(self) -> list[dict]:
+        with self._transaction() as db:
+            rows = db.execute(
+                """SELECT s.id, s.scenario, s.active_branch_id, b.version, snap.state,
+                          (SELECT COUNT(*) FROM branches b2 WHERE b2.session_id = s.id) AS branch_count
+                   FROM sessions s
+                   JOIN branches b ON b.id = s.active_branch_id
+                   JOIN snapshots snap ON snap.branch_id = s.active_branch_id AND snap.version = b.version
+                   ORDER BY s.rowid DESC"""
+            ).fetchall()
+            items = []
+            for row in rows:
+                state = json.loads(row["state"])
+                seconds = int(state.get("clock_seconds", 0)) % 86400
+                items.append(
+                    {
+                        "id": row["id"],
+                        "scenario": row["scenario"],
+                        "world_id": state.get("world_id", "house"),
+                        "branch_id": row["active_branch_id"],
+                        "version": row["version"],
+                        "branch_count": row["branch_count"],
+                        "clock": f"{seconds // 3600:02}:{seconds % 3600 // 60:02}:{seconds % 60:02}",
+                    }
+                )
+            return items
+
+    def delete_session(self, session_id: str) -> None:
+        with self._transaction(write=True) as db:
+            self._head(db, session_id)
+            self._require_idle(db, session_id)
+            db.execute("PRAGMA defer_foreign_keys = ON")
+            db.execute("DELETE FROM generations WHERE session_id = ?", (session_id,))
+            db.execute(
+                "DELETE FROM snapshots WHERE branch_id IN (SELECT id FROM branches WHERE session_id = ?)",
+                (session_id,),
+            )
+            db.execute("DELETE FROM branches WHERE session_id = ?", (session_id,))
+            db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+
+    def export_session(self, session_id: str) -> dict:
+        with self._transaction() as db:
+            view = self._session_view(db, session_id)
+            return {
+                "format": "rp-engine-export-v0.3",
+                "scenario": view["scenario"],
+                "world_id": view["state"].get("world_id", "house"),
+                "state": view["state"],
+                "messages": view["messages"],
+            }
+
+    def import_session(self, scenario: str, state: dict, messages: list[dict]) -> dict:
+        return self.create_session(scenario, state, messages)
 
     def session(self, session_id: str) -> dict:
         with self._transaction() as db:
@@ -330,6 +406,9 @@ class Store:
         version: int,
         fingerprint: str,
         retry_of: str | None = None,
+        *,
+        input_segments: list[dict] | None = None,
+        retry_mode: str = "expression",
     ) -> tuple[dict, bool]:
         with self._transaction(write=True) as db:
             existing = db.execute(
@@ -344,19 +423,47 @@ class Store:
             self._check_head(self._head(db, session_id), branch_id, version)
             self._require_idle(db, session_id)
             base_branch_id, base_version, plan = branch_id, version, None
+            segments_json = _json(input_segments) if input_segments is not None else None
             if retry_of is not None:
                 source = self._attempt(db, session_id, retry_of)
-                if source["status"] not in {"failed", "committed"} or source["plan"] is None:
-                    raise StoreError("retry_unavailable", 409, "No saved plan available for retry.")
+                if source["status"] not in {"failed", "committed"}:
+                    raise StoreError(
+                        "retry_unavailable", 409, "No saved state available for retry."
+                    )
                 base_branch_id, base_version = source["base_branch_id"], source["base_version"]
-                plan = source["plan"]
+                segments_json = source["input_segments"]
+                if retry_mode == "expression":
+                    if source["plan"] is None:
+                        raise StoreError(
+                            "retry_unavailable", 409, "No saved plan available for retry."
+                        )
+                    plan = source["plan"]
+                elif retry_mode == "decision":
+                    if source["plan"] is None or segments_json is None:
+                        raise StoreError(
+                            "retry_unavailable",
+                            409,
+                            "No saved proposal or input segments for decision retry.",
+                        )
+                    plan = source["plan"]
+                elif retry_mode == "full":
+                    if segments_json is None:
+                        raise StoreError(
+                            "retry_unavailable",
+                            409,
+                            "No saved input segments available for full retry.",
+                        )
+                    plan = None
+                else:
+                    raise StoreError("retry_unavailable", 409, "Unsupported retry mode.")
 
             generation_id = uuid4().hex
             db.execute(
                 """INSERT INTO generations (
                        id, session_id, request_id, fingerprint, expected_branch_id,
-                       expected_version, base_branch_id, base_version, retry_of, status, stage, plan
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 'queued', ?)""",
+                       expected_version, base_branch_id, base_version, retry_of, retry_mode,
+                       status, stage, plan, input_segments
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 'queued', ?, ?)""",
                 (
                     generation_id,
                     session_id,
@@ -367,7 +474,9 @@ class Store:
                     base_branch_id,
                     base_version,
                     retry_of,
+                    retry_mode,
                     plan,
+                    segments_json,
                 ),
             )
             return self._generation_view(self._attempt(db, session_id, generation_id)), True
