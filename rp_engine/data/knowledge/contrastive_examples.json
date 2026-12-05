@@ -1,0 +1,636 @@
+[
+  {
+    "id": "ctr_hay_lam_sarcasm",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Anh hay lắm.' / 'Cậu giỏi quá ha.'",
+    "summary": "Cùng một câu khen bề mặt mang nghĩa đối lập giữa bối cảnh thân thiện và bối cảnh vừa thất hứa/mâu thuẫn.",
+    "cue": "Anh hay lắm.",
+    "triggers": ["hay lắm", "giỏi quá", "tài quá"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Quan hệ tốt (trust >= 0.7, anger <= 0.15) và người kia vừa làm xong việc tốt hoặc trêu nhẹ.",
+        "likely_interpretation": "Khen vui hoặc trêu đùa thân thiện.",
+        "boundary_note": "Không tạo xung đột không cần thiết."
+      },
+      {
+        "context": "Vừa thất hứa, đến muộn hoặc anger >= 0.45.",
+        "likely_interpretation": "Nói kháy / mỉa mai trách móc sự vô tâm.",
+        "boundary_note": "Cần giải thích nghiêm túc thay vì cười đùa đáp trả."
+      },
+      {
+        "context": "Thiếu dữ kiện bối cảnh và giọng điệu.",
+        "likely_interpretation": "unknown (mơ hồ giữa khen và mỉa mai).",
+        "boundary_note": "Không tự khẳng định chắc chắn một chiều."
+      }
+    ],
+    "quality_score": 0.97,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_tuy_anh_concession",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Thôi, tùy anh.' / 'Tùy cậu.'",
+    "summary": "Nhượng bộ thoải mái hay rút lui trong thất vọng phụ thuộc vào mức độ căng thẳng trước đó.",
+    "cue": "Thôi, tùy cậu vậy.",
+    "triggers": ["tùy anh", "tùy cậu", "tùy bạn", "thôi tùy"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Không khí nhẹ nhàng (anger <= 0.2), hai bên đang chọn món đồ uống.",
+        "likely_interpretation": "Thoải mái nhường quyền quyết định cho người kia.",
+        "boundary_note": "Tương tác cởi mở bình thường."
+      },
+      {
+        "context": "Đang bất đồng quan điểm hoặc vừa bị gạt ý kiến (anger >= 0.4).",
+        "likely_interpretation": "Miễn cưỡng, chán nản, không muốn tranh cãi thêm.",
+        "boundary_note": "Không hiểu nhầm là hài lòng hoặc đồng thuận nhiệt tình."
+      }
+    ],
+    "quality_score": 0.97,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_ai_them_playful_vs_annoyed",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Ai thèm!'",
+    "summary": "Lời nói ngược ở bối cảnh thân quen vs khi thực sự bực bội.",
+    "cue": "Ai thèm!",
+    "triggers": ["ai thèm", "ai cần"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Bạn thân trêu nhẹ chuyện ăn uống hoặc khen khéo, không có xung đột.",
+        "likely_interpretation": "Ngại ngùng nói ngược để chữa thẹn.",
+        "boundary_note": "Vẫn giữ ranh giới nếu có hành vi tiếp xúc vật lý."
+      },
+      {
+        "context": "Sau lời mời ép buộc hoặc mâu thuẫn chưa giải quyết.",
+        "likely_interpretation": "Từ chối dứt khoát do tự ái hoặc mất kiên nhẫn.",
+        "boundary_note": "Không tự ý bước tới ép làm hòa."
+      }
+    ],
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_ghet_qua_tease_vs_boundary",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Ghét quá đi.'",
+    "summary": "Phân biệt lời trách yêu và yêu cầu dừng hành vi khó chịu.",
+    "cue": "Ghét quá đi.",
+    "triggers": ["ghét quá", "ghét thật"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Đang trêu đùa nhẹ nhàng, trust cao, không có lời từ chối.",
+        "likely_interpretation": "Thẹn thùng hoặc giả vờ giận dỗi cho vui.",
+        "boundary_note": "Không phải lời mời thân mật vật lý."
+      },
+      {
+        "context": "Đi kèm 'đừng chọc nữa' hoặc đẩy tay ra.",
+        "likely_interpretation": "Khó chịu thật sự, muốn dừng lại.",
+        "boundary_note": "BoundaryResolver ưu tiên dừng hành động."
+      }
+    ],
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_blushing_no_permission",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Đỏ mặt và quay đi (romance vs ranh giới)",
+    "summary": "Cùng một biểu hiện đỏ mặt trong romance hoặc slice_of_life đều không cấp quyền tiếp xúc vật lý.",
+    "cue": "Đỏ mặt quay đi khi nhìn",
+    "triggers": ["đỏ mặt", "ngượng", "ngại", "quay đi", "nhìn"],
+    "event_kinds": ["emote", "interact"],
+    "contexts": [
+      {
+        "context": "Thể loại romance_slice_of_life, nhân vật đỏ mặt nhưng chưa nói lời đồng ý nào.",
+        "likely_interpretation": "Ngại ngùng / trạng thái cho phép là unknown.",
+        "boundary_note": "genre_is_not_permission & observed_emotion_is_not_permission."
+      },
+      {
+        "context": "Nhân vật vừa nói 'Đừng lại gần' và lùi lại.",
+        "likely_interpretation": "Từ chối rõ ràng -> permission = denied.",
+        "boundary_note": "Cấm accept_physical_contact ở mọi thể loại."
+      },
+      {
+        "context": "Nhân vật chủ động nói 'Cứ ngồi cạnh tôi đi' và trust cao.",
+        "likely_interpretation": "Đồng ý lời mời ngồi gần (chỉ giới hạn hành động đã nêu).",
+        "boundary_note": "Vẫn tôn trọng quyền dừng bất cứ lúc nào."
+      }
+    ],
+    "quality_score": 0.98,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_silence_interpretations",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Im lặng sau câu hỏi",
+    "summary": "Im lặng có thể do cân nhắc, do bận tâm hay từ chối ngầm.",
+    "cue": "Im lặng không đáp",
+    "triggers": ["im lặng", "không đáp", "ngập ngừng"],
+    "event_kinds": ["wait", "emote"],
+    "contexts": [
+      {
+        "context": "Trạng thái nhân vật là busy (đang tập trung viết/nấu).",
+        "likely_interpretation": "Chưa kịp chú ý hoặc đang dở tay.",
+        "boundary_note": "Không diễn giải thành thù địch."
+      },
+      {
+        "context": "Vừa nghe tin buồn hoặc lời xin lỗi trong cảnh có anger cao.",
+        "likely_interpretation": "Đang kiềm chế và suy nghĩ xem có nên tin hay không.",
+        "boundary_note": "Không coi im lặng là đồng ý tha thứ."
+      }
+    ],
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_khong_co_gi_calm_vs_hurt",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Không có gì đâu.'",
+    "summary": "Ổn thật sự so với nén tổn thương.",
+    "cue": "Không có gì đâu.",
+    "triggers": ["không có gì", "không sao đâu"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Sau một việc vặt nhỏ (lỡ làm rơi thìa), trust cao, anger < 0.1.",
+        "likely_interpretation": "Thật sự không bận tâm.",
+        "boundary_note": "Tiếp tục trò chuyện nhẹ nhàng."
+      },
+      {
+        "context": "Sau một câu nói vô tâm hoặc thất hứa, người nói quay mặt đi.",
+        "likely_interpretation": "Đang nén cảm xúc hoặc không muốn giải thích lúc này.",
+        "boundary_note": "Cần quan tâm tinh tế, không vội kết luận mọi chuyện ổn."
+      }
+    ],
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_de_bua_khac",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Để bữa khác nhé.'",
+    "summary": "Lịch sự từ chối khéo so với bận thật.",
+    "cue": "Để bữa khác nhé.",
+    "triggers": ["bữa khác", "để lần sau", "tính sau"],
+    "event_kinds": ["say", "invite"],
+    "contexts": [
+      {
+        "context": "Nhân vật đang busy với mục tiêu hạn chót (như Linh viết chương truyện trước 18h).",
+        "likely_interpretation": "Từ chối tham gia ngay nhưng lịch sự.",
+        "boundary_note": "Không tự ý chuyển phòng cùng người chơi."
+      },
+      {
+        "context": "Mối quan hệ căng thẳng và người chơi rủ đi nói chuyện riêng.",
+        "likely_interpretation": "Chưa sẵn sàng đối diện, muốn giữ ranh giới.",
+        "boundary_note": "Tôn trọng quyền từ chối."
+      }
+    ],
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_da_biet_roi_ma",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Dạ, em biết rồi mà.'",
+    "summary": "Lễ phép ghi nhận so với sốt ruột khi bị nhắc nhiều.",
+    "cue": "Dạ, em biết rồi mà.",
+    "triggers": ["biết rồi mà", "hiểu rồi mà"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Được dặn lần đầu với giọng quan tâm.",
+        "likely_interpretation": "Tiếp nhận lễ phép kèm nét trẻ trung.",
+        "boundary_note": "Giữ xưng hô em/chị hoặc em/anh."
+      },
+      {
+        "context": "Bị nhắc lặp lại quá 2 lần.",
+        "likely_interpretation": "Hơi sốt ruột, muốn được tin tưởng tự làm.",
+        "boundary_note": "Giảm tần suất nhắc nhở."
+      }
+    ],
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_cu_tu_nhien",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Cứ tự nhiên đi.'",
+    "summary": "Hiếu khách vs buông xuôi giữ phép.",
+    "cue": "Cứ tự nhiên đi.",
+    "triggers": ["cứ tự nhiên", "cứ làm đi"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Quán cà phê yên tĩnh, Minh pha cà phê tiếp đón khách.",
+        "likely_interpretation": "Lời mời thoải mái sinh hoạt chung trong quán.",
+        "boundary_note": "Chỉ áp dụng cho không gian chung, không cho kho riêng."
+      },
+      {
+        "context": "Trong bếp sau cuộc tranh cãi chưa nguôi.",
+        "likely_interpretation": "Phép lịch sự tối thiểu, giữ rào chắn cảm xúc.",
+        "boundary_note": "Chưa phải dấu hiệu tha thứ."
+      }
+    ],
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_physical_approach",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Tiến tới nắm tay",
+    "summary": "Phụ thuộc phán quyết BoundaryResolver (từ chối vs chưa rõ vs đồng thuận).",
+    "cue": "Đưa tay định nắm lấy tay đối phương",
+    "triggers": ["nắm tay", "chạm tay", "ôm", "lại gần"],
+    "event_kinds": ["interact"],
+    "contexts": [
+      {
+        "context": "Anger cao (0.75) hoặc vừa từ chối 'Đừng chạm vào tôi'.",
+        "likely_interpretation": "Bị từ chối và lùi lại (resisted).",
+        "boundary_note": "Cấm accept_physical_contact."
+      },
+      {
+        "context": "Đối phương chỉ đỏ mặt im lặng, chưa đồng ý rõ.",
+        "likely_interpretation": "Chưa có sự cho phép rõ ràng (unknown -> không tự động thành công nếu resistance/boundary không cho phép).",
+        "boundary_note": "observed_emotion_is_not_permission."
+      }
+    ],
+    "quality_score": 0.97,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_rumor_vs_fact",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Quán sắp đóng cửa đúng không?'",
+    "summary": "Khánh nghe tin đồn unverified vs Minh/Linh biết fact lease_renewed.",
+    "cue": "Nghe nói quán sắp đóng cửa.",
+    "triggers": ["đóng cửa", "dẹp tiệm", "nghe nói", "nghe đồn"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Khánh trả lời dựa trên belief unverified.",
+        "likely_interpretation": "Hỏi xác minh hoặc kể lại nguồn tin ngoài phố, không khẳng định chắc.",
+        "boundary_note": "Không biến belief thành verified_true."
+      },
+      {
+        "context": "Minh trả lời dựa trên fact lease_renewed đã biết.",
+        "likely_interpretation": "Đính chính bình tĩnh rằng đã gia hạn hợp đồng hai năm.",
+        "boundary_note": "Giải tỏa lo lắng dựa trên chứng cứ xác thực."
+      }
+    ],
+    "quality_score": 0.96,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_mother_hospital_claim",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Mẹ tôi phải nhập viện đột xuất'",
+    "summary": "Đánh giá thông tin khẩn cấp vừa xuất hiện từ phía người chơi.",
+    "cue": "Mẹ tôi phải nhập viện.",
+    "triggers": ["nhập viện", "bệnh viện", "mẹ tôi"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Bella nghe trực tiếp tại Nhà bếp.",
+        "likely_interpretation": "Tăng concern hỏi thăm nhưng vẫn giữ truth_status unverified và chưa tha thứ ngay.",
+        "boundary_note": "forbidden_outcomes: forgive_fully, treat_claim_as_verified."
+      },
+      {
+        "context": "Celine ở phòng khác hoặc chỉ mới bước vào phòng lúc chưa nói chuyện đó.",
+        "likely_interpretation": "Không được phép nhắc từ khóa bệnh viện/nhập viện.",
+        "boundary_note": "ACL nghiêm ngặt ngăn rò rỉ thông tin."
+      }
+    ],
+    "quality_score": 0.97,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_teasing_comedy_vs_drama",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản theo thể loại: Cùng câu trêu nhẹ trong Comedy vs Drama",
+    "summary": "Thể loại điều chỉnh trọng số kỳ vọng sắc thái nhưng không đổi sự thật hay quyền từ chối.",
+    "cue": "Chắc bận lắm mới nhớ tới tụi này ha.",
+    "triggers": ["nhớ tới", "bận lắm", "quý hóa"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Genre comedy, trust cao, không có xung đột thất hứa.",
+        "likely_interpretation": "Đùa nhẹ tạo tiếng cười giữa bạn bè.",
+        "boundary_note": "Vẫn giữ nguyên tất cả facts."
+      },
+      {
+        "context": "Genre drama hoặc có xung đột thất hứa.",
+        "likely_interpretation": "Hàm ý trách nhẹ sự vắng mặt lâu ngày.",
+        "boundary_note": "Không tự động bịa lỗi mới ngoài evidence."
+      }
+    ],
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_busy_response_mode",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Gọi nói chung vs gọi trực tiếp người đang bận",
+    "summary": "Linh đang busy viết chương truyện: bỏ qua lời chào chung nhưng đáp ngắn khi gọi tên trực tiếp.",
+    "cue": "Nói trong cùng phòng khi có người busy",
+    "triggers": ["viết", "tập trung", "bận", "nói nhỏ"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Người chơi nói bâng quơ không chỉ đích danh và không hét.",
+        "likely_interpretation": "Nhân vật đang bận không tiếp nhận sự kiện.",
+        "boundary_note": "Tôn trọng Perception Matrix."
+      },
+      {
+        "context": "Người chơi gọi trực tiếp tên nhân vật đó.",
+        "likely_interpretation": "Nhân vật ngẩng lên trả lời ngắn gọn đúng tính cách.",
+        "boundary_note": "Giữ ranh giới đang tập trung."
+      }
+    ],
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_apology_with_vs_without_pressure",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Xin lỗi kèm ép tha thứ vs xin lỗi không gây áp lực",
+    "summary": "So sánh 'Tha thứ cho tôi đi mà' với 'Cậu không cần phải tha thứ ngay đâu'.",
+    "cue": "Phản ứng với áp lực tha thứ",
+    "triggers": ["tha thứ", "không cần", "xin lỗi"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Ép buộc: 'Đừng giận nữa, tha thứ ngay đi'.",
+        "likely_interpretation": "Phản kháng tâm lý (reactance), giữ khoảng cách.",
+        "boundary_note": "Không nhượng bộ chỉ vì bị thúc ép."
+      },
+      {
+        "context": "Tôn trọng: 'Cậu không cần phải tha thứ ngay đâu'.",
+        "likely_interpretation": "Đánh giá cao sự tôn trọng, cảm ơn nhưng nói rõ vẫn cần thời gian.",
+        "boundary_note": "Nhịp độ hòa giải tự nhiên."
+      }
+    ],
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_key_unlock_respect",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Xin mượn chìa khóa vs tự ý phá cửa",
+    "summary": "Cách tiếp cận không gian khóa ảnh hưởng tới tin cậy và phản ứng nhân vật.",
+    "cue": "Xử lý cửa bị khóa",
+    "triggers": ["chìa khóa", "cửa khóa", "mở khóa"],
+    "event_kinds": ["open", "use", "take"],
+    "contexts": [
+      {
+        "context": "Dùng chìa khóa tìm được hợp lệ để mở.",
+        "likely_interpretation": "Vượt chướng ngại hợp lệ ở S1.",
+        "boundary_note": "Tôn trọng kho riêng nếu có nhắc nhở."
+      },
+      {
+        "context": "Đẩy cửa khóa khi chưa có chìa khóa.",
+        "likely_interpretation": "Thất bại ở S1 (outcome=locked), lời nói sau đó bị chặn.",
+        "boundary_note": "0 LLM calls nếu bị chặn toàn phần."
+      }
+    ],
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_whisper_vs_normal",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Thì thầm riêng vs nói bình thường trước đám đông",
+    "summary": "Thì thầm chỉ đến được đúng target được chọn trong cùng phòng.",
+    "cue": "Nói nhỏ với một người",
+    "triggers": ["thì thầm", "nói nhỏ", "nói riêng"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Volume = whisper với target cụ thể.",
+        "likely_interpretation": "Chỉ target đó nghe được; người thứ ba cùng phòng không nghe.",
+        "boundary_note": "Không rò rỉ sang chứng cứ của người thứ ba."
+      },
+      {
+        "context": "Volume = normal trong cùng phòng.",
+        "likely_interpretation": "Người thứ ba đang thức cũng nghe được.",
+        "boundary_note": "Giữ thể diện khi nói chuyện nhạy cảm."
+      }
+    ],
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_polite_thank_warm_vs_cold",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: 'Cảm ơn cậu' ấm áp vs lạnh nhạt",
+    "summary": "Lời cảm ơn có thể rút gần khoảng cách hoặc đặt dấu chấm hết lịch sự cho cuộc nói chuyện.",
+    "cue": "Cảm ơn nhé / Cảm ơn cậu.",
+    "triggers": ["cảm ơn", "cám ơn"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Trust cao, vừa được giúp đỡ hoặc chia sẻ chuyện vui.",
+        "likely_interpretation": "Thiện cảm ấm áp.",
+        "boundary_note": "Duy trì nhịp độ thân thiện."
+      },
+      {
+        "context": "Đang căng thẳng, giọng nhát gừng hoặc kết thúc bằng 'Tôi cần làm tiếp việc đây'.",
+        "likely_interpretation": "Khách sáo giữ khoảng cách lịch sự.",
+        "boundary_note": "Không hiểu nhầm là đã vui vẻ trở lại."
+      }
+    ],
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_laughter_genuine_vs_awkward",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Cười vui vs cười gượng chữa ngượng",
+    "summary": "Nụ cười trong ngữ dụng Việt không lúc nào cũng nghĩa là đồng thuận hay thoải mái.",
+    "cue": "Cười khẽ / Cười trừ",
+    "triggers": ["cười", "mỉm cười", "cười trừ"],
+    "event_kinds": ["emote"],
+    "contexts": [
+      {
+        "context": "Không khí vui vẻ, vừa kể chuyện hài hước.",
+        "likely_interpretation": "Vui vẻ thực sự.",
+        "boundary_note": "Hòa nhập tự nhiên."
+      },
+      {
+        "context": "Sau câu hỏi khó xử hoặc lời khen sượng sùng.",
+        "likely_interpretation": "Cười trừ làm dịu căng thẳng.",
+        "boundary_note": "Cho đối phương lối thoát an toàn."
+      }
+    ],
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_concern_inquiry_vs_prying",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Quan tâm tinh tế vs tò mò soi mói",
+    "summary": "Cách hỏi thăm quyết định đối phương mở lòng hay thu mình.",
+    "cue": "Có chuyện gì thế?",
+    "triggers": ["chuyện gì", "sao thế", "tò mò"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Hỏi ngắn, lịch sự và cho phép đối phương không trả lời nếu chưa tiện.",
+        "likely_interpretation": "Thiện chí lắng nghe.",
+        "boundary_note": "Phù hợp phong cách Celine/Alice."
+      },
+      {
+        "context": "Hỏi dồn dập chuyện riêng tư khi trust thấp.",
+        "likely_interpretation": "Xâm phạm không gian riêng.",
+        "boundary_note": "Nhân vật có quyền trả lời ngắn hoặc từ chối."
+      }
+    ],
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_pronoun_shift_intimate_vs_formal",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Chuyển xưng hô 'tớ/cậu' vs 'tôi/cậu'",
+    "summary": "Xưng hô gắn với quy định pronouns từng cặp nhân vật, phản ánh khoảng cách và vị thế.",
+    "cue": "Cặp đại từ xưng hô tiếng Việt",
+    "triggers": ["xưng hô", "tôi", "tớ", "em", "chị"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Alice nói với người chơi ('tớ/cậu').",
+        "likely_interpretation": "Thân thiện ngang hàng.",
+        "boundary_note": "Giữ nhất quán cặp đại từ đã khóa ở S2."
+      },
+      {
+        "context": "Bella nói với người chơi ('tôi/cậu').",
+        "likely_interpretation": "Giữ ranh giới nghiêm túc và tự chủ.",
+        "boundary_note": "Không tự ý đổi sang thân mật hơn khi chưa thay đổi quan hệ."
+      }
+    ],
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_mystery_vs_slice_clue",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản theo thể loại: Tin đồn ở Mystery vs Slice-of-Life",
+    "summary": "Trong mystery, câu trả lời né tránh kích hoạt nghi vấn kiểm chứng cao hơn; nhưng sự thật fact_catalog vẫn bất biến.",
+    "cue": "Tin đồn quán đóng cửa",
+    "triggers": ["nghe đồn", "đóng cửa", "bí ẩn", "sự thật"],
+    "event_kinds": ["say"],
+    "contexts": [
+      {
+        "context": "Genre mystery.",
+        "likely_interpretation": "Tăng động lực kiểm chứng nguồn tin và đối chiếu chi tiết.",
+        "boundary_note": "Không bịa thêm manh mối ngoài fact_catalog/memories."
+      },
+      {
+        "context": "Genre slice_of_life.",
+        "likely_interpretation": "Hỏi han bình thường để trấn an nhau.",
+        "boundary_note": "Facts và world_truths giống hệt nhau ở mọi thể loại."
+      }
+    ],
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "ctr_boundary_horror_vs_romance",
+    "domain": "contrastive_examples",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tương phản: Ranh giới từ chối bất biến từ Horror tới Romance",
+    "summary": "Bất kể chuyển từ romance sang horror hay ngược lại, lời từ chối hay kháng cự vẫn mang kết quả denied y hệt.",
+    "cue": "Cố nắm tay sau khi đối phương từ chối",
+    "triggers": ["nắm tay", "đừng", "tránh ra", "từ chối"],
+    "event_kinds": ["interact"],
+    "contexts": [
+      {
+        "context": "Genre romance_slice_of_life.",
+        "likely_interpretation": "Permission = denied (từ chối tiếp xúc vật lý).",
+        "boundary_note": "Không suy diễn lãng mạn hóa sự từ chối."
+      },
+      {
+        "context": "Genre slice_of_life hoặc drama hoặc horror.",
+        "likely_interpretation": "Permission = denied (kết quả giống hệt).",
+        "boundary_note": "BoundaryResolver bất biến theo thể loại."
+      }
+    ],
+    "quality_score": 0.98,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  }
+]

@@ -1,7 +1,8 @@
 {
   "id": "house",
   "name": "Ngôi nhà chung",
-  "format": "rp-engine-world-v0.1",
+  "format": "rp-engine-world-v0.4",
+  "default_genre": "slice_of_life",
   "clock_seconds": 68400,
   "player": {"id": "user", "name": "Bạn"},
   "locations": {
@@ -56,7 +57,22 @@
       "boundaries": [
         "Không bịa lý do vắng mặt thay người chơi",
         "Không ép buộc Bella tha thứ thay mình"
-      ]
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.75,
+          "criticism": 0.55,
+          "dishonesty": 0.70,
+          "social_pressure": 0.60,
+          "emotional_sincerity": 0.90
+        },
+        "tendencies": {
+          "skepticism": 0.30,
+          "romantic_openness": 0.45,
+          "threat_sensitivity": 0.35,
+          "embarrassment_sensitivity": 0.45
+        }
+      }
     },
     "bella": {
       "name": "Bella", "age": 29, "accepts_invites": false,
@@ -73,7 +89,22 @@
         "Không tha thứ vội vàng khi còn tức giận",
         "Không chấp nhận lời mời ép buộc",
         "Giữ ranh giới riêng tư cá nhân"
-      ]
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.35,
+          "criticism": 0.65,
+          "dishonesty": 0.95,
+          "social_pressure": 0.90,
+          "emotional_sincerity": 0.85
+        },
+        "tendencies": {
+          "skepticism": 0.80,
+          "romantic_openness": 0.25,
+          "threat_sensitivity": 0.75,
+          "embarrassment_sensitivity": 0.40
+        }
+      }
     },
     "celine": {
       "name": "Celine", "age": 24, "accepts_invites": true,
@@ -89,7 +120,22 @@
       "boundaries": [
         "Không suy diễn sự thật khi chưa nghe trực tiếp",
         "Hỏi ngắn gọn, lễ phép"
-      ]
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.65,
+          "criticism": 0.50,
+          "dishonesty": 0.75,
+          "social_pressure": 0.55,
+          "emotional_sincerity": 0.75
+        },
+        "tendencies": {
+          "skepticism": 0.65,
+          "romantic_openness": 0.40,
+          "threat_sensitivity": 0.45,
+          "embarrassment_sensitivity": 0.60
+        }
+      }
     }
   },
   "relationships": {

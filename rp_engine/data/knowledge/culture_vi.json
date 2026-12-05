@@ -1,0 +1,685 @@
+[
+  {
+    "id": "vi_prag_tuy_anh",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Thôi, tùy anh / Tùy cậu",
+    "summary": "Cách nói nhượng bộ có tính mơ hồ cao trong tiếng Việt: có thể là thoải mái thực sự hoặc đang giấu sự miễn cưỡng, thất vọng.",
+    "triggers": ["tùy anh", "tùy cậu", "tùy bạn", "thôi tùy", "tùy em", "sao cũng được"],
+    "event_kinds": ["say"],
+    "questions": ["Người nói đang thật sự cởi mở hay đang miễn cưỡng, mất kiên nhẫn?"],
+    "interpretations": [
+      "Nếu bầu không khí thân thiện và ít căng thẳng: nhường quyền chọn một cách nhẹ nhàng.",
+      "Nếu trước đó có tranh luận hoặc anger cao: có thể là tín hiệu hờn dỗi hoặc rút lui khỏi tranh cãi."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.96,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_ai_them",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Ai thèm!",
+    "summary": "Câu phủ nhận mang tính trêu chọc, ngại ngùng hoặc phản ứng giấu cảm xúc thực.",
+    "triggers": ["ai thèm", "ai cần", "thèm vào"],
+    "event_kinds": ["say"],
+    "questions": ["Người nói đang ngại nên nói ngược hay đang thật sự từ chối?"],
+    "interpretations": [
+      "Trong cảnh thân thiết vui vẻ: biểu hiện ngại ngùng hoặc đùa cợt (tsundere nhẹ).",
+      "Trong cảnh giận dỗi: thể hiện tự ái và từ chối lời đề nghị."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_ghet_qua",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Ghét quá đi",
+    "summary": "Từ 'ghét' trong hội thoại thân mật thường dùng để trách yêu hoặc bày tỏ bối rối chứ không phải thù ghét.",
+    "triggers": ["ghét quá", "ghét thật", "ghét ghê", "đáng ghét"],
+    "event_kinds": ["say"],
+    "questions": ["Sắc thái là trách yêu khi bị trêu hay bực bội thật?"],
+    "interpretations": [
+      "Khi trust cao và giọng điệu nhẹ: trêu đùa hoặc ngại ngùng (nhưng vẫn không phải đồng ý vật lý).",
+      "Khi kết hợp từ chối rõ ràng: muốn dừng hành vi trêu ghẹo lại."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_anh_hay_lam",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Anh hay lắm / Cậu giỏi quá ha",
+    "summary": "Lời khen bề mặt dễ đảo nghĩa thành nói kháy hoặc mỉa mai khi đặt sau thất hứa hay căng thẳng.",
+    "triggers": ["hay lắm", "giỏi quá", "tài quá", "giỏi ha", "khéo quá"],
+    "event_kinds": ["say"],
+    "questions": ["Đây là lời khen chân thành hay câu nói mỉa mai mang tính trách móc?"],
+    "interpretations": [
+      "Nếu vừa thành công hoặc thân thiện: khen vui, ghi nhận thật.",
+      "Nếu có nền mâu thuẫn/anger >= 0.4: trách móc gián tiếp, không hài lòng."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.96,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_da_biet_roi",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Dạ, em biết rồi mà",
+    "summary": "Tiểu từ 'dạ... mà' thể hiện sự vâng lời pha lẫn muốn kết thúc lời nhắc hoặc cảm thấy hơi bị thúc ép.",
+    "triggers": ["biết rồi mà", "dạ em biết", "vâng biết rồi", "hiểu rồi mà"],
+    "event_kinds": ["say"],
+    "questions": ["Người nói tiếp nhận nhẹ nhàng hay đang thấy hơi sốt ruột khi bị nhắc nhiều?"],
+    "interpretations": [
+      "Lễ phép xác nhận đã nắm thông tin.",
+      "Nhắn khéo không cần nhắc đi nhắc lại."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_de_tinh_sau",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Để tính sau / Để bữa khác",
+    "summary": "Cách từ chối hoặc trì hoãn lịch sự phổ biến ở Việt Nam nhằm giữ thể diện cho người mời.",
+    "triggers": ["để tính sau", "để bữa khác", "để lần sau", "hôm khác nhé", "để xem đã"],
+    "event_kinds": ["say"],
+    "questions": ["Đây là lời hẹn thật hay một cách từ chối khéo?"],
+    "interpretations": [
+      "Từ chối mềm cho thời điểm hiện tại mà không làm mất lòng.",
+      "Không nên coi là đã nhận lời chắc chắn."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_khong_co_gi",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Không có gì đâu / Đâu có sao",
+    "summary": "Câu đáp xã giao có thể vừa mang nghĩa thực sự ổn, vừa có thể là nén cảm xúc để không gây rắc rối.",
+    "triggers": ["không có gì", "đâu có sao", "không sao đâu", "bình thường mà"],
+    "event_kinds": ["say"],
+    "questions": ["Người nói thật sự bình thường hay đang che giấu sự tổn thương?"],
+    "interpretations": [
+      "Trong bối cảnh nhẹ: trấn an đối phương đừng áy náy.",
+      "Khi vừa có biến cố: kìm nén để giữ hòa khí hoặc chưa muốn mở lòng."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_nguoi_ta_ngai",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Người ta ngại mà",
+    "summary": "Đại từ 'người ta' tự xưng biểu thị sự e thẹn, phòng thủ nhẹ hoặc muốn giữ chừng mực thân mật.",
+    "triggers": ["người ta ngại", "ngại chết đi được", "ngại lắm", "đừng nhìn nữa"],
+    "event_kinds": ["say"],
+    "questions": ["Sự ngại ngùng này có đồng nghĩa với cho phép bước tiếp không? Không."],
+    "interpretations": [
+      "Cần giảm áp lực trêu chọc và cho đối phương khoảng thở.",
+      "Ngại ngùng không bao giờ là sự đồng thuận mặc nhiên."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_thoi_bo_di",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Thôi bỏ đi",
+    "summary": "Dừng cuộc tranh luận vì mệt mỏi hoặc không muốn đào sâu thêm, thường chưa đi kèm sự tha thứ hoàn toàn.",
+    "triggers": ["thôi bỏ đi", "bỏ qua đi", "đừng nói nữa", "thôi đừng nhắc"],
+    "event_kinds": ["say"],
+    "questions": ["Người nói đã tha thứ hay chỉ muốn ngừng nhắc lại lúc này?"],
+    "interpretations": [
+      "Tín hiệu khép lại chủ đề nhạy cảm ở thời điểm hiện tại.",
+      "Tôn trọng mong muốn dừng lại thay vì gặng hỏi dồn ép."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_cu_tu_nhien",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Cứ tự nhiên nhé / Anh cứ làm đi",
+    "summary": "Lời mời lịch sự tạo thoải mái; nhưng khi nói với giọng lạnh nhạt có thể mang ý phó mặc.",
+    "triggers": ["cứ tự nhiên", "cứ làm đi", "vâng cứ", "thoải mái đi"],
+    "event_kinds": ["say"],
+    "questions": ["Đây là sự hiếu khách thật hay sự buông xuôi giữ phép lịch sự?"],
+    "interpretations": [
+      "Nếu không khí cởi mở: cho phép thực hiện hành động sinh hoạt chung thông thường.",
+      "Nếu có bất đồng: nhượng bộ lạnh nhạt, cần kiểm tra phản ứng thực."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_chac_the",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Chắc thế / Có lẽ vậy",
+    "summary": "Biểu đạt mức độ bất định hoặc dè dặt, không nên nâng cấp thành khẳng định chắc chắn trong tri thức.",
+    "triggers": ["chắc thế", "chắc vậy", "có lẽ vậy", "hình như", "nghe đâu"],
+    "event_kinds": ["say"],
+    "questions": ["Thông tin này có bằng chứng trực tiếp hay chỉ là phỏng đoán?"],
+    "interpretations": [
+      "Giữ trạng thái epistemic là unverified hoặc unknown.",
+      "Phản ánh sự chưa chắc chắn khi nhân vật tiếp nhận."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_pronoun_shift",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Dịch chuyển đại từ xưng hô (tớ/cậu sang tôi/cậu)",
+    "summary": "Trong tiếng Việt, chuyển từ cặp xưng hô thân mật sang 'tôi/cậu' hoặc 'tôi/bạn' đánh dấu việc dựng khoảng cách tâm lý.",
+    "triggers": ["tôi với cậu", "tôi không", "xưng hô", "gọi tôi là", "chị với em"],
+    "event_kinds": ["say"],
+    "questions": ["Cách xưng hô đang phản ánh sự xa cách tạm thời hay tôn ti lễ phép?"],
+    "interpretations": [
+      "Khi dùng nhất quán trong world profile (như Bella): giữ ranh giới nghiêm túc và tự chủ.",
+      "Không tự ý đổi đại từ thân mật hơn khi tâm trạng đang giận."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_co_ma_anh_ay",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Có mà anh ấy / Đâu có đâu",
+    "summary": "Cấu trúc phản bác thân mật hoặc tự thanh minh nhanh trong khẩu ngữ tiếng Việt.",
+    "triggers": ["có mà", "đâu có đâu", "làm gì có", "bậy nào"],
+    "event_kinds": ["say"],
+    "questions": ["Người nói đang phủ nhận vì vô căn cứ hay đang né tránh sự thật?"],
+    "interpretations": [
+      "Bày tỏ bất ngờ trước phỏng đoán của đối phương.",
+      "Có thể dùng để ngắt một lời trêu vô thưởng vô phạt."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.89,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_cam_on_khach_sao",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Cảm ơn giữ phép lịch sự",
+    "summary": "Lời cảm ơn rành mạch có thể đi kèm sự khách sáo giữ khoảng cách, không đồng nghĩa mọi khúc mắc đã tan biến.",
+    "triggers": ["cảm ơn", "cám ơn", "đa tạ", "phiền anh", "phiền cậu"],
+    "event_kinds": ["say"],
+    "questions": ["Lời cảm ơn này là ấm áp thân tình hay khách sáo dựng rào?"],
+    "interpretations": [
+      "Ghi nhận thiện chí tối thiểu trong giao tiếp.",
+      "Chú ý phần đi kèm xem có khoảng cách hay không."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_khong_ep_buoc",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Cậu không cần phải... ngay đâu",
+    "summary": "Lời nhường bước cho thấy sự tôn trọng nhịp độ cảm xúc của người nghe, thường làm giảm cảm giác bị dồn ép.",
+    "triggers": ["không cần", "cứ từ từ", "khi nào sẵn sàng", "không ép", "tha thứ ngay"],
+    "event_kinds": ["say"],
+    "questions": ["Việc tháo bỏ áp lực giúp đối phương phản ứng cởi mở hơn ở mức nào?"],
+    "interpretations": [
+      "Giảm cảm giác phòng thủ nhưng chưa xóa bỏ ngay hậu quả cũ.",
+      "Nhân vật vẫn có quyền nói rõ bản thân cần thêm thời gian."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_tu_choi_kheo",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Từ chối khéo viện lý do bận",
+    "summary": "Trong văn hóa giữ hòa khí, nói 'mình đang bận việc' thường là cách nói giảm để từ chối tham gia mà không nói thẳng 'không muốn'.",
+    "triggers": ["đang bận", "còn việc", "chưa xong", "tí nữa", "bận viết"],
+    "event_kinds": ["say", "invite"],
+    "questions": ["Nhân vật bận thật theo lịch trình hay đang tìm cớ giữ khoảng cách?"],
+    "interpretations": [
+      "Kiểm tra trạng thái actor_status (busy) và mục tiêu hiện tại của nhân vật.",
+      "Tôn trọng lời từ chối thay vì nài nỉ."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_nhac_kheo",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Nhắc khéo lỗi cũ",
+    "summary": "Cách nói vòng nhắc lại chuyện hôm qua hoặc lời hứa cũ thay vì trách thẳng thừng.",
+    "triggers": ["hôm qua", "lần trước", "hứa rồi", "đợi mãi", "quên rồi à"],
+    "event_kinds": ["say"],
+    "questions": ["Người nói đang tìm lời giải thích chân thành hay đang giữ nỗi thất vọng?"],
+    "interpretations": [
+      "Cần đối chiếu với ký ức đã chứng kiến liên quan đến lời hứa.",
+      "Trả lời thẳng vào lý do thực tế sẽ hiệu quả hơn né tránh."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_im_lang_lich_su",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Im lặng để giữ phép hoặc tránh bùng nổ",
+    "summary": "Im lặng không phải là đồng ý; nó có thể là nén giận, bối rối hoặc không muốn nói điều gây tổn thương.",
+    "triggers": ["im lặng", "lặng đi", "không đáp", "mím môi", "cúi đầu"],
+    "event_kinds": ["wait", "emote"],
+    "questions": ["Nên đặt câu hỏi thăm dò nhẹ nhàng hay cho không gian yên tĩnh?"],
+    "interpretations": [
+      "Đọc thêm bối cảnh quan hệ và biểu hiện đi kèm.",
+      "Tránh gán ý đồng thuận vào sự im lặng."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_cuoi_tru",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Cười trừ chữa ngượng",
+    "summary": "Nụ cười gượng trong giao tiếp Việt thường dùng để xoa dịu tình huống khó xử chứ không biểu thị niềm vui thực sự.",
+    "triggers": ["cười trừ", "cười gượng", "cười nhạt", "gãi đầu"],
+    "event_kinds": ["emote"],
+    "questions": ["Đối phương đang lúng túng hay muốn đánh lạc hướng khỏi câu hỏi?"],
+    "interpretations": [
+      "Cho thấy áp lực xã hội hoặc sự bối rối nhẹ.",
+      "Có thể tiếp tục hỏi nhẹ hoặc chuyển chủ đề để giảm ngượng."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_lang_chuyen",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Lảng chuyện khi chạm vùng nhạy cảm",
+    "summary": "Việc né trả lời trực tiếp bằng câu hỏi ngược hoặc đổi đề tài thường là dấu hiệu đối phương chưa sẵn sàng mở lòng.",
+    "triggers": ["chuyện khác", "hỏi làm gì", "đừng hỏi", "kệ đi", "quan tâm làm gì"],
+    "event_kinds": ["say"],
+    "questions": ["Có nên tôn trọng việc lảng chuyện hay hỏi khéo một lần nữa?"],
+    "interpretations": [
+      "Tôn trọng ranh giới thông tin cá nhân nếu độ tin cậy thấp.",
+      "Ghi nhận câu hỏi chưa giải đáp vào open_questions."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.89,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_dung_cham",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Từ chối tiếp xúc trực tiếp (Đừng / Thôi / Tránh ra)",
+    "summary": "Các từ khóa phủ định trực tiếp gắn với khoảng cách cơ thể là tín hiệu từ chối tuyệt đối không được bẻ cong.",
+    "triggers": ["đừng chạm", "đừng lại gần", "tránh ra", "buông ra", "không muốn", "để yên"],
+    "event_kinds": ["say", "interact"],
+    "questions": ["BoundaryResolver phải trả về denied ngay lập tức."],
+    "interpretations": [
+      "Từ chối dứt khoát mọi tiếp xúc vật lý hoặc tiến sát.",
+      "Không bị ảnh hưởng bởi bất kỳ thể loại hay cảm xúc bề mặt nào."
+    ],
+    "constraints": {"allow_multiple_interpretations": false, "allow_unknown_result": false, "infer_permission_from_expression": false},
+    "quality_score": 0.98,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_hoi_tham_lo_lang",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Hỏi thăm dù vẫn còn giận",
+    "summary": "Ở người quan tâm nhưng tự trọng cao, họ có thể hỏi 'mẹ cậu sao rồi?' bằng giọng nghiêm túc dù chưa tha thứ lỗi cũ.",
+    "triggers": ["mẹ sao rồi", "ổn chưa", "bệnh viện", "nhập viện", "sức khỏe"],
+    "event_kinds": ["say"],
+    "questions": ["Sự quan tâm với người thân đối phương có xóa bỏ chuyện thất hứa không?"],
+    "interpretations": [
+      "Phân tách rõ giữa concern tăng lên và anger giảm từ từ.",
+      "Không xác nhận lời kể bệnh viện là sự thật tuyệt đối nếu chưa kiểm chứng."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_noi_mat_nhe",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Nói mát nhẹ (Chắc bận lắm nhỉ)",
+    "summary": "Cách bình luận hàm ý trách móc chuyện vắng mặt hoặc thờ ơ nhưng vẫn bọc trong vỏ câu hỏi xã giao.",
+    "triggers": ["bận lắm", "nhớ tới", "rảnh rồi à", "quý hóa quá"],
+    "event_kinds": ["say"],
+    "questions": ["Lời nói chứa hàm ý trách nhẹ hay hỏi thăm bình thường?"],
+    "interpretations": [
+      "Đọc cùng chỉ số anger và ký ức thất hứa gần nhất.",
+      "Giải thích ngắn gọn, thành khẩn giúp hạ nhiệt tốt hơn đôi co."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_treu_nhe_than",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Trêu đùa giữ thiện chí",
+    "summary": "Lời chọc ghẹo nhẹ giữa bạn bè thân mang sắc thái ấm áp khi tin cậy cao và không vi phạm ranh giới riêng.",
+    "triggers": ["nhát thế", "xạo quá", "đùa thôi", "làm gì mà căng"],
+    "event_kinds": ["say"],
+    "questions": ["Liệu người nghe có đang thoải mái để đón nhận câu đùa này không?"],
+    "interpretations": [
+      "Tạo không khí tự nhiên trong slice_of_life hoặc comedy.",
+      "Dừng đùa ngay nếu người nghe tỏ ra nghiêm túc hoặc khó chịu."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.89,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_giu_the_dien",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Giữ thể diện trước mặt người thứ ba",
+    "summary": "Khi có mặt người ngoài cuộc trong cùng phòng, nhân vật Việt thường tiết chế việc phơi bày mâu thuẫn riêng tư.",
+    "triggers": ["có người ở đây", "chỗ đông người", "nói nhỏ thôi", "thì thầm"],
+    "event_kinds": ["say"],
+    "questions": ["Sự có mặt của nhân vật thứ ba làm câu trả lời dè dặt hơn thế nào?"],
+    "interpretations": [
+      "Trả lời gọn, tránh kể chi tiết nhạy cảm trước người chưa chứng kiến.",
+      "Tôn trọng volume whisper khi nói riêng."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_nghi_ngo_tin_don",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Phản ứng trước lời truyền miệng (Nghe đồn / Chắc không?)",
+    "summary": "Tin đồn ngoài phố dễ bị phóng đại; nhân vật đáng tin sẽ phân biệt rõ điều mình trực tiếp thấy và điều chỉ nghe kể.",
+    "triggers": ["nghe đồn", "người ta bảo", "chắc không", "đóng cửa thật à", "thấy bảo"],
+    "event_kinds": ["say"],
+    "questions": ["Nguồn gốc tin đồn là ai và có mâu thuẫn với sự thật đã chứng kiến không?"],
+    "interpretations": [
+      "Lưu dưới dạng belief unverified kèm source_chain.",
+      "Không biến tin đồn thành fact đã xác minh."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_nhan_loi_nua_voi",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Nhận lỗi nửa vời hoặc viện cớ",
+    "summary": "Câu xin lỗi đi kèm nhiều lời bào chữa hoặc đổ cho hoàn cảnh thường khó xoa dịu cơn giận ngay.",
+    "triggers": ["tại vì", "cũng đâu muốn", "ai biết đâu", "thông cảm chút"],
+    "event_kinds": ["say"],
+    "questions": ["Người nghe cảm thấy người nói đã chịu trách nhiệm hay vẫn đang né lỗi?"],
+    "interpretations": [
+      "Giảm mức xoa dịu anger so với nhận lỗi thẳng thắn.",
+      "Giữ tâm lý dè chừng và chờ hành động thực tế."
+    ],
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_hoi_ngan_do_tham",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Hỏi ngắn dò tâm trạng",
+    "summary": "Những câu như 'Sao thế?', 'Ổn không?' thường mở đường cho đối thoại an toàn hơn là hỏi vặn.",
+    "triggers": ["sao thế", "sao vậy", "có chuyện gì", "ổn không", "buồn à"],
+    "event_kinds": ["say"],
+    "questions": ["Đối phương có muốn chia sẻ ngay với người hỏi hay chỉ nói chung chung?"],
+    "interpretations": [
+      "Tạo điều kiện giải thích sự việc đã biết theo ACL.",
+      "Không bịa đặt lý do hộ người vắng mặt."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_go_cua_vao_phong",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Gõ cửa hoặc đẩy cửa bước vào phòng riêng",
+    "summary": "Bước vào không gian có cửa đóng hoặc khóa đòi hỏi cửa phải thực sự mở được về mặt vật lý và chú ý sự thoải mái của người bên trong.",
+    "triggers": ["đẩy cửa", "mở cửa", "gõ cửa", "bước vào", "nhà bếp", "kho sau"],
+    "event_kinds": ["open", "move"],
+    "questions": ["Cửa đã mở khóa/mở thành công chưa và người trong phòng phản ứng ra sao?"],
+    "interpretations": [
+      "Hành động vật lý phải qua kiểm tra cửa đóng/khóa ở S1 trước khi vào.",
+      "Nếu bị chặn bởi cửa khóa, mọi lời nói tiếp theo trong phòng đó không đến được."
+    ],
+    "constraints": {"allow_multiple_interpretations": false, "allow_unknown_result": false, "infer_permission_from_expression": false},
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_ti_nua_noi",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tí nữa nói / Chờ chút đã",
+    "summary": "Yêu cầu tạm hoãn cuộc trò chuyện vì đang dở tay hoặc chưa bình tĩnh.",
+    "triggers": ["chờ chút", "tí nữa", "đợi lát", "xong việc đã", "chút nữa"],
+    "event_kinds": ["say", "wait"],
+    "questions": ["Khoảng chờ giúp hạ nhiệt hay làm tăng sốt ruột?"],
+    "interpretations": [
+      "Giữ trạng thái tạm hoãn lịch sự.",
+      "Không coi sự trì hoãn là đồng thuận cho bước tiếp theo."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.89,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_khen_xa_giao",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Khen xã giao mở đầu câu chuyện",
+    "summary": "Câu khen về đồ uống, không gian hay thời tiết thường dùng để làm mềm bầu không khí trước khi vào chuyện chính.",
+    "triggers": ["ngon quá", "thơm quá", "ấm cúng", "khéo tay", "đẹp thật"],
+    "event_kinds": ["say"],
+    "questions": ["Lời khen giúp mở thiện cảm hay chỉ mang tính xã giao bề ngoài?"],
+    "interpretations": [
+      "Tăng warmth nhẹ trong bối cảnh đời thường hoặc quán cà phê.",
+      "Đáp lại tự nhiên, khiêm tốn theo văn hóa Việt."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.88,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_ban_khoan_co_that",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Nói thẳng nhưng không ác ý",
+    "summary": "Phong cách 'nói thẳng cho rõ' tuy nghe hơi cứng nhưng thể hiện sự tôn trọng sự thật hơn là vòng vo.",
+    "triggers": ["nói thẳng", "rõ ràng", "không vòng vo", "sự thật là"],
+    "event_kinds": ["say"],
+    "questions": ["Sự thẳng thắn có vượt ranh giới tôn trọng người nghe không?"],
+    "interpretations": [
+      "Phù hợp với nhân vật cá tính tự chủ cao (như Bella, Minh).",
+      "Giữ sự mạch lạc, tránh suy diễn cảm xúc thái quá."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_than_tho_nhe",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Than thở nhẹ mong được lắng nghe",
+    "summary": "Câu than về trời mưa, mệt mỏi hay công việc thường tìm sự đồng cảm bằng lời hơn là lời khuyên giải pháp ngay.",
+    "triggers": ["mệt quá", "mưa mãi", "chán thật", "oải quá", "dài quá"],
+    "event_kinds": ["say"],
+    "questions": ["Người nghe nên lắng nghe đồng cảm hay hỏi thăm nhẹ?"],
+    "interpretations": [
+      "Chọn intent listen, reassure hoặc ask nhẹ nhàng.",
+      "Tránh áp đặt giải pháp cứng nhắc."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.88,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_hoi_nhan_chung",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Hỏi người thứ ba chuyện trong nhà",
+    "summary": "Hỏi người thứ ba (như Alice hoặc Khánh) dễ kéo theo nguy cơ nghe lời suy đoán nếu không kiểm soát ACL và boundaries.",
+    "triggers": ["sao cô ấy", "anh ấy sao", "có biết chuyện", "xảy ra chuyện gì"],
+    "event_kinds": ["say"],
+    "questions": ["Người được hỏi có thực sự biết sự kiện hay đang thiếu thông tin?"],
+    "interpretations": [
+      "Nếu chưa chứng kiến: hỏi lại hoặc thú nhận chưa biết, không bịa.",
+      "Nếu có boundary không tha thứ/giải thích thay: giữ đúng vai trò trung gian."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_xin_phep_truoc",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Xin phép trước khi bước tới hoặc dùng đồ",
+    "summary": "Hỏi xin phép ('Được không?', 'Cho mình xem nhé') giúp xác lập đồng thuận rõ ràng trước hành động.",
+    "triggers": ["được không", "cho phép", "xin phép", "có phiền không", "nếu cậu đồng ý"],
+    "event_kinds": ["say", "use", "take"],
+    "questions": ["Nhân vật có quyền từ chối hoặc đồng ý rõ ràng."],
+    "interpretations": [
+      "Khi có sự đồng ý rõ ràng từ đối phương và mức kháng cự thấp mới coi là granted.",
+      "Nếu không có phản hồi rõ: giữ trạng thái unknown."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "vi_prag_khoang_cach_an_toan",
+    "domain": "culture_vi",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Khẳng định tự chủ dù có cảm tình",
+    "summary": "Một nhân vật vẫn có thể có thiện cảm hoặc lo lắng mà vẫn chọn từ chối tiếp xúc vì tính cách tự chủ hoặc thời điểm chưa phù hợp.",
+    "triggers": ["chưa sẵn sàng", "cần thời gian", "không phải lúc", "tự giải quyết"],
+    "event_kinds": ["say", "interact"],
+    "questions": ["Thiện cảm hay thể loại lãng mạn không ghi đè quyền nói 'chưa' hay 'không'."],
+    "interpretations": [
+      "Tôn trọng agency của nhân vật ở mọi mức độ quan hệ.",
+      "Không suy diễn sự nhượng bộ trái lập trường đã nêu."
+    ],
+    "constraints": {"allow_multiple_interpretations": false, "allow_unknown_result": false, "infer_permission_from_expression": false},
+    "quality_score": 0.96,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  }
+]

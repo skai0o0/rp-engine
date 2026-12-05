@@ -11,12 +11,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import (
+    GenreUpdateRequest,
     RetryRequest,
     SessionCreate,
     SessionImportRequest,
     SwitchRequest,
     TurnRequest,
 )
+from .knowledge import get_knowledge_status, is_valid_genre
 from .service import (
     Backend,
     MockBackend,
@@ -79,7 +81,7 @@ def create_app(
         finally:
             await app.state.service.close()
 
-    app = FastAPI(title="RP Engine", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="RP Engine", version="0.4.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.middleware("http")
@@ -137,6 +139,10 @@ def create_app(
     async def health():
         return {"status": "ok", "mode": app.state.mode}
 
+    @app.get(router + "/knowledge/status")
+    async def read_knowledge_status():
+        return get_knowledge_status()
+
     @app.get(router + "/worlds")
     async def read_worlds():
         return {"worlds": list_worlds()}
@@ -149,9 +155,10 @@ def create_app(
     async def new_session(body: SessionCreate):
         store = app.state.service.store
         try:
-            state = initial_state(body.scenario, body.world_id)
-        except ValueError:
-            return error_response("unknown_world", 422)
+            state = initial_state(body.scenario, body.world_id, body.genre)
+        except ValueError as exc:
+            code = "unknown_genre" if "unknown_genre" in str(exc) else "unknown_world"
+            return error_response(code, 422)
         return public_session(store.create_session(body.scenario, state))
 
     @app.post(router + "/sessions/import", status_code=201)
@@ -235,6 +242,17 @@ def create_app(
         return public_session(
             store.switch(
                 session_id, body.branch_id, body.expected_branch_id, body.expected_state_version
+            )
+        )
+
+    @app.post(router + "/sessions/{session_id}/genre")
+    async def update_session_genre(session_id: str, body: GenreUpdateRequest):
+        if not is_valid_genre(body.genre):
+            return error_response("unknown_genre", 422)
+        store = app.state.service.store
+        return public_session(
+            store.update_genre(
+                session_id, body.genre, body.expected_branch_id, body.expected_state_version
             )
         )
 

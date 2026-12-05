@@ -506,3 +506,8 @@ def apply_memory_decay(state: dict, elapsed_seconds: int) -> None:
         half_life = base_half_life * (1.0 + 3.0 * importance + 2.0 * intensity)
         decayed = float(raw["recall_strength"]) * math.pow(2.0, -elapsed_seconds / half_life)
         raw["recall_strength"] = round(max(0.05, min(1.0, decayed)), 4)
+
+
+fold_vi = _fold
+semantic_vector = _semantic_vector
+cosine_sparse = _cosine_sparse

@@ -17,6 +17,7 @@ from .decision import (
     relationship_mood,
     resolve_physical_agency,
 )
+from .knowledge import character_appraisal_profile, is_valid_genre, route_cognitive_knowledge
 from .living import advance_living_world, update_goals
 from .memory import recent_witnessed_dialogue, retrieve_memories
 from .worlds import load_world, resolve_world_for_scenario, scenario_doors, world_for_state
@@ -36,7 +37,11 @@ def _world(world_id: str | None = None) -> dict:
     return load_world(world_id or "house")
 
 
-def initial_state(scenario: str = "golden", world_id: str | None = None) -> dict:
+def initial_state(
+    scenario: str = "golden", world_id: str | None = None, genre: str | None = None
+) -> dict:
+    if genre is not None and not is_valid_genre(genre):
+        raise ValueError("unknown_genre")
     world, resolved_world_id = resolve_world_for_scenario(scenario, world_id)
     user_id = world["player"]["id"]
     actors = world.get("actors", {})
@@ -63,6 +68,7 @@ def initial_state(scenario: str = "golden", world_id: str | None = None) -> dict
     state = {
         "world_id": resolved_world_id,
         "scenario": scenario,
+        "genre": genre or str(world.get("default_genre") or "slice_of_life"),
         "turn": 0,
         "clock_seconds": world["clock_seconds"],
         "positions": dict(world["positions"]),
@@ -464,7 +470,13 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
                 event["outcome"] = "unreachable"
                 system("Người đó không có mặt ở đây.")
                 continue
-            resolution = resolve_physical_agency(world, next_state, target, text)
+            resolution = resolve_physical_agency(
+                world,
+                next_state,
+                target,
+                text,
+                evidence=[{"text": text}, *evidence.get(target, [])],
+            )
             event["requires_resolution"] = True
             event["resolution_action"] = resolution["resolution_action"]
             event["outcome"] = resolution["outcome"]
@@ -626,12 +638,38 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
     update_goals(world, next_state)
     actors, options = _scope(world, next_state, evidence)
     memory_ids = {actor["npc_id"]: [m["id"] for m in actor["memories"]] for actor in actors}
-    context = {"events": events, "actors": actors}
+    context: dict = {"events": events, "actors": actors}
+    knowledge_meta: dict = {}
+    if actors:
+        scoped_evidence = {actor["npc_id"]: actor["evidence"] for actor in actors}
+        routed = route_cognitive_knowledge(
+            world, next_state, scoped_evidence, genre_id=next_state.get("genre")
+        )
+        for actor in actors:
+            npc_id = actor["npc_id"]
+            actor["appraisal_profile"] = character_appraisal_profile(world["actors"][npc_id])
+            refs = routed["per_actor_reference_ids"].get(npc_id, [])
+            if refs:
+                actor["reference_ids"] = refs
+            if appraisal := routed["per_actor_appraisals"].get(npc_id):
+                actor["appraisal"] = appraisal
+        if routed.get("bundle"):
+            context["reference_knowledge"] = routed["bundle"]
+        knowledge_meta = {
+            "knowledge_version": routed["knowledge_version"],
+            "policy_version": routed["policy_version"],
+            "genre": routed["genre_id"],
+            "retrieved_reference_ids": routed["retrieved_reference_ids"],
+            "per_actor_reference_ids": routed["per_actor_reference_ids"],
+            "appraisals": routed["per_actor_appraisals"],
+            "reference_tokens_est": routed["tokens_est"],
+        }
     next_state["_turn"] = {
         "options": options,
         "transcript": transcript,
         "user_entries": user_entries,
         "memory_ids": memory_ids,
+        "knowledge": knowledge_meta,
     }
     return next_state, context
 
@@ -910,11 +948,13 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
     selected = _select(proposal, turn["options"])
     state = deepcopy(projected)
     del state["_turn"]
+    turn_knowledge = deepcopy(turn.get("knowledge") or {})
     arbitrated, decision_trace = arbitrate_speakers(
         world,
         state,
         selected,
         actor_memory_ids=turn.get("memory_ids") or {},
+        actor_reference_ids=turn_knowledge.get("per_actor_reference_ids"),
     )
     user = world["player"]["id"]
     present = _present(world, state)
@@ -1008,4 +1048,5 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
         "transcript": deepcopy(turn["transcript"]),
         "trace": decision_trace,
         "user_entries": deepcopy(turn.get("user_entries", [])),
+        "knowledge": turn_knowledge,
     }

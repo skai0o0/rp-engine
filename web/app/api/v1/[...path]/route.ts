@@ -25,6 +25,7 @@ const errors = new Set([
   "missing_item",
   "unknown_world",
   "unknown_scenario",
+  "unknown_genre",
 ]);
 
 function match(parts: string[], method: string) {
@@ -33,6 +34,9 @@ function match(parts: string[], method: string) {
     if (method === "GET") return resource === "health" || resource === "worlds" || resource === "sessions";
     if (method === "POST") return resource === "sessions";
     return false;
+  }
+  if (parts.length === 2 && method === "GET" && resource === "knowledge" && session === "status") {
+    return true;
   }
   if (resource !== "sessions") return false;
   if (parts.length === 2) {
@@ -51,7 +55,7 @@ function match(parts: string[], method: string) {
   }
   if (method === "POST") {
     return (
-      (parts.length === 3 && area === "turns") ||
+      (parts.length === 3 && (area === "turns" || area === "genre")) ||
       (parts.length === 4 && area === "branches" && name === "switch") ||
       (parts.length === 5 && area === "generations" && id.test(name) && action === "retry")
     );

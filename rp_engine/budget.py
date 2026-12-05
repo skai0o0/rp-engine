@@ -12,13 +12,41 @@ def approx_tokens(obj: object) -> int:
     return max(1, (len(encoded.encode("utf-8")) + 2) // 3)
 
 
-def apply_cognition_budget(context: dict, max_tokens: int = 8000) -> tuple[dict, dict]:
-    """Enforce L0-L4 budget on Cognition input without dropping L0 scene/options/evidence."""
+def apply_cognition_budget(
+    context: dict,
+    max_tokens: int = 8000,
+    *,
+    max_reference_tokens: int = 1200,
+) -> tuple[dict, dict]:
+    """Enforce L0-L4 and Level 7 reference budget without dropping L0 scene/options/evidence."""
     trimmed = deepcopy(context)
-    est = approx_tokens(trimmed)
     layers_trimmed = 0
-    if est <= max_tokens:
-        return trimmed, {"cognition_tokens_est": est, "trimmed_layers": 0}
+
+    ref = trimmed.get("reference_knowledge")
+    if isinstance(ref, dict):
+        ref_changed = False
+        while approx_tokens(ref) > max_reference_tokens and ref.get("contrastive_pairs"):
+            ref["contrastive_pairs"].pop()
+            ref_changed = True
+        while approx_tokens(ref) > max_reference_tokens and ref.get("records"):
+            ref["records"].pop()
+            ref_changed = True
+        if ref_changed:
+            layers_trimmed += 1
+
+    est = approx_tokens(trimmed)
+    if est > max_tokens and isinstance(ref, dict):
+        ref_trimmed = False
+        while est > max_tokens and ref.get("contrastive_pairs"):
+            ref["contrastive_pairs"].pop()
+            ref_trimmed = True
+            est = approx_tokens(trimmed)
+        while est > max_tokens and ref.get("records"):
+            ref["records"].pop()
+            ref_trimmed = True
+            est = approx_tokens(trimmed)
+        if ref_trimmed:
+            layers_trimmed += 1
 
     actors = trimmed.get("actors") or []
     for mem_cap, belief_cap, q_cap in ((3, 6, 4), (2, 3, 2), (1, 1, 1), (0, 0, 0)):
@@ -42,7 +70,12 @@ def apply_cognition_budget(context: dict, max_tokens: int = 8000) -> tuple[dict,
             layers_trimmed += 1
             est = approx_tokens(trimmed)
 
-    return trimmed, {"cognition_tokens_est": est, "trimmed_layers": layers_trimmed}
+    ref_est = approx_tokens(ref) if isinstance(ref, dict) else 0
+    return trimmed, {
+        "cognition_tokens_est": est,
+        "reference_tokens_est": ref_est,
+        "trimmed_layers": layers_trimmed,
+    }
 
 
 def apply_expression_budget(context: dict, max_tokens: int = 4000) -> tuple[dict, dict]:

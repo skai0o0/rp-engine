@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unicodedata import normalize
 
+from .knowledge import resolve_permission
+
 
 def compute_utility(
     actor_cfg: dict,
@@ -79,37 +81,38 @@ def resolve_physical_agency(
     state: dict,
     npc_id: str,
     action_text: str,
+    *,
+    evidence: list[dict] | None = None,
 ) -> dict:
-    """Resolve physical contact / agency actions against NPC temperament and emotions."""
+    """Resolve physical contact / agency actions via Level 7 BoundaryResolver."""
     actor_cfg = world["actors"][npc_id]
-    personality = actor_cfg.get("personality") or {}
-    rel = (state.get("relationships") or {}).get(npc_id, {})
-
-    anger = float(rel.get("anger", 0.0))
-    trust = float(rel.get("trust", 0.5))
-    autonomy = float(personality.get("autonomy", 0.5))
-    agreeableness = float(personality.get("agreeableness", 0.5))
-    status = (state.get("actor_status") or {}).get(npc_id, "awake")
-
-    resistance = 0.40 * anger + 0.35 * autonomy + 0.25 * (1.0 - trust) - 0.15 * agreeableness
-    if status == "busy":
-        resistance += 0.10
-
-    if resistance >= 0.45:
+    genre_id = str(state.get("genre") or world.get("default_genre", "slice_of_life"))
+    effective_evidence = list(evidence or [{"text": action_text}])
+    perm = resolve_permission(
+        actor_cfg,
+        state,
+        npc_id,
+        "physical_contact",
+        evidence=effective_evidence,
+        genre_id=genre_id,
+    )
+    if perm["status"] == "denied":
         return {
             "accepted": False,
             "outcome": "resisted",
             "resolution_action": "pull_away",
-            "resistance": round(resistance, 4),
-            "forbidden_outcomes": ["accept_physical_contact", "forgive_fully"],
+            "permission_status": "denied",
+            "resistance": perm["resistance"],
+            "forbidden_outcomes": list(perm["forbidden_outcomes"]),
             "action_text": action_text,
         }
     return {
         "accepted": True,
         "outcome": "accepted",
         "resolution_action": "accept",
-        "resistance": round(resistance, 4),
-        "forbidden_outcomes": [],
+        "permission_status": perm["status"],
+        "resistance": perm["resistance"],
+        "forbidden_outcomes": list(perm["forbidden_outcomes"]),
         "action_text": action_text,
     }
 
@@ -270,6 +273,7 @@ def arbitrate_speakers(
     selected: list[tuple[str, dict, dict]],
     *,
     actor_memory_ids: dict[str, list[str]],
+    actor_reference_ids: dict[str, list[str]] | None = None,
     max_speakers: int = 3,
     bystander_threshold: float = 0.50,
 ) -> tuple[list[tuple[str, dict, dict, dict]], list[dict]]:
@@ -375,6 +379,11 @@ def arbitrate_speakers(
                 else user_id
             )
 
+        allowed_refs = list((actor_reference_ids or {}).get(npc_id, []))
+        cand_refs = [
+            rid for rid in (candidate.get("reference_ids") or []) if rid in set(allowed_refs)
+        ]
+        used_refs = cand_refs or allowed_refs
         trace.append(
             {
                 "npc_id": npc_id,
@@ -386,6 +395,7 @@ def arbitrate_speakers(
                 "utility_score": item["utility_score"],
                 "speaker_score": item["speaker_score"],
                 "memory_ids": list(actor_memory_ids.get(npc_id, [])),
+                "reference_ids": used_refs,
                 "applied_emotion_deltas": applied_deltas,
             }
         )

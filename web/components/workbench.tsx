@@ -9,6 +9,7 @@ import {
   parseGeneration,
   type Generation,
   type InspectorData,
+  type KnowledgeStatus,
   type Mode,
   type RetryMode,
   type RetryRequest,
@@ -61,6 +62,7 @@ function remember(id: string | null) {
 export function Workbench() {
   const [session, setSession] = useState<Session | null>(null);
   const [worlds, setWorlds] = useState<WorldInfo[]>(DEFAULT_WORLDS);
+  const [knowledgeStatus, setKnowledgeStatus] = useState<KnowledgeStatus | null>(null);
   const [sessionsList, setSessionsList] = useState<SessionSummary[]>([]);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [watch, setWatch] = useState<Watch | null>(null);
@@ -128,6 +130,12 @@ export function Workbench() {
       .worlds(controller.signal)
       .then((res) => {
         if (!controller.signal.aborted && res.worlds.length) setWorlds(res.worlds);
+      })
+      .catch(() => {});
+    void api
+      .knowledgeStatus(controller.signal)
+      .then((status) => {
+        if (!controller.signal.aborted) setKnowledgeStatus(status);
       })
       .catch(() => {});
     void refreshSessionsList(controller.signal);
@@ -264,6 +272,7 @@ export function Workbench() {
     session?.id,
     session?.version,
     session?.branch_id,
+    session?.genre,
     session?.last_generation?.id,
     inspectorScope,
   ]);
@@ -399,6 +408,19 @@ export function Workbench() {
     setQueue([]);
     apply(fresh);
   }
+  function changeGenre(nextGenre: string) {
+    if (!session || writesLocked || !nextGenre || nextGenre === (session.genre ?? "slice_of_life"))
+      return;
+    const current = session;
+    run("Đang đổi thể loại…", async () => {
+      const fresh = await api.setGenre(current.id, {
+        genre: nextGenre,
+        expected_branch_id: current.branch_id,
+        expected_state_version: current.version,
+      });
+      apply(fresh);
+    });
+  }
   async function reconcile(id: string) {
     try {
       apply(await api.session(id));
@@ -516,7 +538,7 @@ export function Workbench() {
             <span>
               RP <strong>Workbench</strong>
             </span>
-            <span className="build-version">V0.3</span>
+            <span className="build-version">V0.4</span>
           </div>
           <span
             className={`tag connection ${mode === "offline" ? "danger" : mode ? "green" : "neutral"}`}
@@ -656,6 +678,8 @@ export function Workbench() {
             sessionsList={sessionsList}
             generation={generation}
             inspector={inspector}
+            genres={knowledgeStatus?.genres ?? []}
+            onChangeGenre={changeGenre}
             inspectorScope={inspectorScope}
             onScopeChange={setInspectorScope}
             locked={writesLocked}
@@ -667,7 +691,7 @@ export function Workbench() {
           />
         </div>
         <footer className="workspace-footer">
-          <span>RP Engine / Workbench V0.3</span>
+          <span>RP Engine / Workbench V0.4</span>
           <span>Chỉ sử dụng trong môi trường riêng.</span>
         </footer>
       </main>

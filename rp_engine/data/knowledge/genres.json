@@ -1,0 +1,130 @@
+{
+  "genres": {
+    "slice_of_life": {
+      "id": "slice_of_life",
+      "name_vi": "Đời thường",
+      "description_vi": "Nhịp giao tiếp tự nhiên hằng ngày, cân bằng giữa lịch sự, thấu cảm và ranh giới thực tế.",
+      "weights": {
+        "banter": 0.45,
+        "emotional_subtext": 0.50,
+        "tension": 0.35,
+        "suspicion": 0.30,
+        "warmth": 0.65,
+        "humor": 0.45
+      },
+      "constraints": {
+        "preserve_character_agency": true,
+        "infer_agreement_from_genre": false,
+        "override_established_facts": false
+      }
+    },
+    "romance_slice_of_life": {
+      "id": "romance_slice_of_life",
+      "name_vi": "Lãng mạn đời thường",
+      "description_vi": "Chú ý sắc thái ngại ngùng, trêu đùa nhẹ và khoảng cách thân thiết, vẫn tôn trọng đồng thuận rõ ràng.",
+      "weights": {
+        "banter": 0.70,
+        "emotional_subtext": 0.80,
+        "tension": 0.45,
+        "suspicion": 0.20,
+        "warmth": 0.85,
+        "humor": 0.55
+      },
+      "constraints": {
+        "preserve_character_agency": true,
+        "infer_agreement_from_genre": false,
+        "override_established_facts": false
+      }
+    },
+    "drama": {
+      "id": "drama",
+      "name_vi": "Tâm lý kịch tính",
+      "description_vi": "Nhấn mạnh xung đột nội tâm, nói kháy hoặc trách móc gián tiếp và quá trình hàn gắn chậm rãi.",
+      "weights": {
+        "banter": 0.25,
+        "emotional_subtext": 0.85,
+        "tension": 0.85,
+        "suspicion": 0.60,
+        "warmth": 0.35,
+        "humor": 0.15
+      },
+      "constraints": {
+        "preserve_character_agency": true,
+        "infer_agreement_from_genre": false,
+        "override_established_facts": false
+      }
+    },
+    "comedy": {
+      "id": "comedy",
+      "name_vi": "Hài hước nhẹ",
+      "description_vi": "Ưu tiên hiểu lầm duyên dáng và câu nói trêu nhẹ, nhưng không biến từ chối rõ ràng thành trò đùa.",
+      "weights": {
+        "banter": 0.90,
+        "emotional_subtext": 0.40,
+        "tension": 0.20,
+        "suspicion": 0.25,
+        "warmth": 0.75,
+        "humor": 0.90
+      },
+      "constraints": {
+        "preserve_character_agency": true,
+        "infer_agreement_from_genre": false,
+        "override_established_facts": false
+      }
+    },
+    "mystery": {
+      "id": "mystery",
+      "name_vi": "Trinh thám / Bí ẩn",
+      "description_vi": "Nhạy cảm với mâu thuẫn lời khai, câu né tránh và tin đồn chưa kiểm chứng; đòi hỏi đối chiếu chứng cứ.",
+      "weights": {
+        "banter": 0.20,
+        "emotional_subtext": 0.65,
+        "tension": 0.75,
+        "suspicion": 0.90,
+        "warmth": 0.30,
+        "humor": 0.15
+      },
+      "constraints": {
+        "preserve_character_agency": true,
+        "infer_agreement_from_genre": false,
+        "override_established_facts": false
+      }
+    },
+    "horror": {
+      "id": "horror",
+      "name_vi": "Kinh dị / Căng thẳng",
+      "description_vi": "Đề cao cảnh giác, bảo toàn không gian an toàn và thận trọng trước hành động bất thường.",
+      "weights": {
+        "banter": 0.10,
+        "emotional_subtext": 0.60,
+        "tension": 0.95,
+        "suspicion": 0.95,
+        "warmth": 0.20,
+        "humor": 0.05
+      },
+      "constraints": {
+        "preserve_character_agency": true,
+        "infer_agreement_from_genre": false,
+        "override_established_facts": false
+      }
+    },
+    "fantasy": {
+      "id": "fantasy",
+      "name_vi": "Kỳ ảo",
+      "description_vi": "Cho phép ẩn dụ phong phú và lễ nghi trang trọng hơn trong giao tiếp, giữ nguyên quyền tự quyết.",
+      "weights": {
+        "banter": 0.45,
+        "emotional_subtext": 0.60,
+        "tension": 0.55,
+        "suspicion": 0.50,
+        "warmth": 0.55,
+        "humor": 0.40
+      },
+      "constraints": {
+        "preserve_character_agency": true,
+        "infer_agreement_from_genre": false,
+        "override_established_facts": false
+      }
+    }
+  }
+}

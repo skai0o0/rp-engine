@@ -46,6 +46,27 @@ export type WorldInfo = {
   name: string;
   scenarios: { id: string; label: string }[];
 };
+export type GenreInfo = {
+  id: string;
+  name_vi: string;
+  description_vi: string;
+};
+export type KnowledgeStatus = {
+  knowledge_version: string;
+  policy_version: string;
+  schema_version: number;
+  language: string;
+  approved_count: number;
+  genres: GenreInfo[];
+};
+export type LastKnowledge = {
+  knowledge_version?: string;
+  policy_version?: string;
+  genre?: string;
+  retrieved_reference_ids?: string[];
+  per_actor_reference_ids?: Record<string, string[]>;
+  reference_tokens_est?: number;
+};
 export type SessionSummary = {
   id: string;
   scenario: string;
@@ -68,6 +89,7 @@ export type Session = {
   id: string;
   scenario: Scenario;
   world_id?: string;
+  genre?: string;
   branch_id: string;
   version: number;
   scene: Scene;
@@ -112,10 +134,14 @@ export type InspectorDecision = {
   utility_score: number;
   speaker_score: number;
   memory_ids: string[];
+  reference_ids?: string[];
   applied_emotion_deltas: Record<string, number>;
 };
 export type InspectorData = {
   world_id?: string;
+  genre?: string;
+  knowledge_status?: KnowledgeStatus;
+  last_knowledge?: LastKnowledge;
   branch_id: string;
   version: number;
   clock: string;
@@ -128,8 +154,10 @@ export type InspectorData = {
     elapsed_ms?: number;
     cognition?: Record<string, unknown>;
     expression?: Record<string, unknown>;
+    knowledge?: LastKnowledge;
     budget?: {
       cognition_tokens_est?: number;
+      reference_tokens_est?: number;
       expression_tokens_est?: number;
       trimmed_layers?: number;
     };
@@ -152,6 +180,7 @@ const safeErrors: Record<string, string> = {
   missing_item: "Bạn chưa có vật phẩm yêu cầu trong túi đồ.",
   unknown_world: "Không tìm thấy thế giới hoặc kịch bản đã chọn.",
   unknown_scenario: "Kịch bản không khớp với thế giới đã chọn.",
+  unknown_genre: "Thể loại đã chọn không hợp lệ.",
   backend_unavailable: "Không kết nối được với RP Engine. Kiểm tra backend rồi thử lại.",
 };
 
@@ -315,6 +344,8 @@ const generationPath = (sid: string, gid: string) =>
 export const api = {
   health: (signal?: AbortSignal) =>
     requestJson<{ status: "ok"; mode: Mode }>("health", { signal }),
+  knowledgeStatus: (signal?: AbortSignal) =>
+    requestJson<KnowledgeStatus>("knowledge/status", { signal }),
   worlds: (signal?: AbortSignal) => requestJson<{ worlds: WorldInfo[] }>("worlds", { signal }),
   sessions: (signal?: AbortSignal) =>
     requestJson<{ sessions: SessionSummary[] }>("sessions", { signal }),
@@ -337,6 +368,10 @@ export const api = {
     requestJson(`${generationPath(id, gen)}/retry`, { body }).then(parseGeneration),
   switch: (id: string, body: SwitchRequest) =>
     requestJson<Session>(`${sessionPath(id)}/branches/switch`, { body }).then(parseSession),
+  setGenre: (
+    id: string,
+    body: { genre: string; expected_branch_id: string; expected_state_version: number }
+  ) => requestJson<Session>(`${sessionPath(id)}/genre`, { body }).then(parseSession),
   generation: (id: string, gen: string, signal?: AbortSignal) =>
     requestJson(generationPath(id, gen), { signal }).then(parseGeneration),
   stream: (id: string, gen: string) => `/api/v1/${generationPath(id, gen)}/stream`,

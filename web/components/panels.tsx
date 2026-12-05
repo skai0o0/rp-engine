@@ -24,6 +24,7 @@ import { useEffect, useRef, useState, type UIEvent } from "react";
 import type {
   DoorExit,
   Generation,
+  GenreInfo,
   InspectorData,
   RetryMode,
   Session,
@@ -361,6 +362,8 @@ export function Inspector({
   sessionsList,
   generation,
   inspector,
+  genres,
+  onChangeGenre,
   inspectorScope,
   onScopeChange,
   locked,
@@ -374,6 +377,8 @@ export function Inspector({
   sessionsList: SessionSummary[];
   generation: Generation | null;
   inspector: InspectorData | null;
+  genres: GenreInfo[];
+  onChangeGenre: (genre: string) => void;
   inspectorScope: "debug" | "player";
   onScopeChange: (scope: "debug" | "player") => void;
   locked: boolean;
@@ -512,6 +517,25 @@ export function Inspector({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+          {session && genres.length > 0 && (
+            <div className="scene-group">
+              <label htmlFor="genre-select" className="field-label">
+                Thể loại (L7)
+              </label>
+              <select
+                id="genre-select"
+                value={session.genre ?? "slice_of_life"}
+                disabled={locked}
+                onChange={(event) => onChangeGenre(event.target.value)}
+              >
+                {genres.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name_vi}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
         </div>
@@ -899,6 +923,11 @@ export function Inspector({
                             Ký ức truy xuất: <code>{item.memory_ids.join(", ")}</code>
                           </p>
                         )}
+                        {item.reference_ids && item.reference_ids.length > 0 && (
+                          <p className="helper">
+                            Tham chiếu L7: <code>{item.reference_ids.join(", ")}</code>
+                          </p>
+                        )}
                         {Object.keys(item.applied_emotion_deltas).length > 0 && (
                           <p className="helper">
                             Biến thiên cảm xúc:{" "}
@@ -931,6 +960,42 @@ export function Inspector({
                         Tầng đã cắt: {inspector.last_metrics.budget.trimmed_layers ?? 0} · Tóm tắt
                         dài hạn: {inspector.memory_summaries ?? 0}
                       </p>
+                    </div>
+                  )}
+                  {(inspector.last_knowledge?.knowledge_version || inspector.knowledge_status) && (
+                    <div className="stage-metric-card">
+                      <div className="stage-metric-top">
+                        <strong>Tri thức nhận thức (L7)</strong>
+                        <code>
+                          v
+                          {inspector.last_knowledge?.knowledge_version ??
+                            inspector.knowledge_status?.knowledge_version ??
+                            "0.4.0"}{" "}
+                          ·{" "}
+                          {inspector.last_knowledge?.policy_version ??
+                            inspector.knowledge_status?.policy_version ??
+                            "epistemic_and_agency_v1"}
+                        </code>
+                      </div>
+                      <p className="helper">
+                        Thể loại: {inspector.last_knowledge?.genre ?? inspector.genre ?? "slice_of_life"}{" "}
+                        · ~
+                        {inspector.last_knowledge?.reference_tokens_est ??
+                          inspector.last_metrics.budget?.reference_tokens_est ??
+                          0}{" "}
+                        tok
+                        {inspector.knowledge_status?.approved_count !== undefined &&
+                          ` · ${inspector.knowledge_status.approved_count} bản ghi`}
+                      </p>
+                      {(inspector.last_knowledge?.retrieved_reference_ids?.length ?? 0) > 0 && (
+                        <div className="pill-wrap">
+                          {inspector.last_knowledge?.retrieved_reference_ids?.map((rid) => (
+                            <span key={rid} className="tag neutral">
+                              {rid}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

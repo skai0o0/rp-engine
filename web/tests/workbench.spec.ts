@@ -188,3 +188,26 @@ test("multi-world cafe_rain inventory unlock, saved sessions manager, and full r
   await page.getByRole("button", { name: "Mở phiên đã lưu" }).click();
   await expect(scene(page).getByRole("heading", { name: "Quầy pha chế" })).toBeVisible();
 });
+
+test("level 7 genre switch and cognitive reference knowledge inspector", async ({ page }) => {
+  await open(page, "golden");
+  await expect(scene(page).getByLabel("Thể loại (L7)")).toHaveValue("slice_of_life");
+  await scene(page).getByLabel("Thể loại (L7)").selectOption("romance_slice_of_life");
+  await expect(scene(page).getByLabel("Thể loại (L7)")).toHaveValue("romance_slice_of_life");
+
+  await page.getByRole("tab", { name: "Nhập tự do" }).click();
+  await page.getByLabel("Nội dung tự do").fill('"Thôi, tùy cậu vậy."');
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+
+  const inspectorPanel = page.getByRole("region", { name: "Live Inspector" });
+  await inspectorPanel.getByRole("tab", { name: "Quyết định" }).click();
+  await expect(inspectorPanel.getByText("Tri thức nhận thức (L7)", { exact: true })).toBeVisible();
+  await expect(inspectorPanel.getByText(/v0\.4\.0 · epistemic_and_agency_v1/)).toBeVisible();
+  await expect(inspectorPanel.getByText("vi_prag_tuy_anh", { exact: true }).first()).toBeVisible();
+
+  for (const width of [320, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});

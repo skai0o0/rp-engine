@@ -1,0 +1,17 @@
+{
+  "knowledge_version": "0.4.0",
+  "schema_version": 1,
+  "policy_version": "epistemic_and_agency_v1",
+  "language": "vi-VN",
+  "min_approved_records": 100,
+  "files": [
+    "ontology.json",
+    "policies.json",
+    "genres.json",
+    "culture_vi.json",
+    "situations.json",
+    "psychology.json",
+    "procedures.json",
+    "contrastive_examples.json"
+  ]
+}

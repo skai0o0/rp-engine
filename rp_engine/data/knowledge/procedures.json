@@ -1,0 +1,306 @@
+[
+  {
+    "id": "proc_apologize_sincerely",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Quy trình xin lỗi chân thành",
+    "summary": "Thừa nhận sai sót cụ thể, không đổ lỗi hoàn cảnh và chấp nhận người nghe cần thời gian nguôi giận.",
+    "triggers": ["xin lỗi", "thành thật", "không cố ý", "lỗi của tôi", "nhận lỗi"],
+    "event_kinds": ["say"],
+    "questions": ["Lời xin lỗi có tôn trọng quyền chưa tha thứ ngay của đối phương không?"],
+    "interpretations": [
+      "Chấp nhận ghi nhận lời xin lỗi nhưng vẫn giữ ranh giới cảm xúc.",
+      "Cần thêm bằng chứng hành động trước khi khôi phục tin cậy hoàn toàn."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_clarify_misunderstanding",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Làm rõ hiểu lầm dựa trên chứng cứ",
+    "summary": "Đối chiếu lại ai đã chứng kiến sự việc nào thay vì giả định tất cả cùng biết một câu chuyện.",
+    "triggers": ["hiểu lầm", "không phải vậy", "sao lại nghĩ", "nghe ai nói", "giải thích"],
+    "event_kinds": ["say"],
+    "questions": ["Thông tin nào là sự thật đã kiểm chứng, thông tin nào chỉ là lời kể?"],
+    "interpretations": [
+      "Hỏi lại mốc sự việc cụ thể để tách lời đồn khỏi sự thật.",
+      "Tránh khẳng định điều mình chưa trực tiếp chứng kiến."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_comfort_without_overstepping",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "An ủi đúng chừng mực",
+    "summary": "Thể hiện sự lắng nghe bằng lời nói điềm đạm mà không tự ý chạm vào người khác khi chưa được đồng ý.",
+    "triggers": ["an ủi", "đừng buồn", "ổn chứ", "mệt không", "vỗ vai", "nắm tay"],
+    "event_kinds": ["say", "interact", "emote"],
+    "questions": ["Đối phương có cho phép tiếp xúc gần hay chỉ muốn được lắng nghe từ xa?"],
+    "interpretations": [
+      "An ủi bằng lời nói tôn trọng không gian riêng khi độ tin cậy chưa đủ cao.",
+      "Nếu đối phương đang căng thẳng hoặc từ chối, giữ khoảng cách vật lý."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_negotiate_boundary",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Thương lượng ranh giới giao tiếp",
+    "summary": "Khi bị thúc ép quá nhanh, nêu rõ điều kiện và nhịp độ phù hợp thay vì chiều lòng miễn cưỡng.",
+    "triggers": ["tha thứ", "bỏ qua", "gặp riêng", "nói chuyện", "ranh giới", "từ từ"],
+    "event_kinds": ["say", "invite"],
+    "questions": ["Điều kiện nào giúp nhân vật cảm thấy an toàn để tiếp tục đối thoại?"],
+    "interpretations": [
+      "Từ chối vội vàng nhưng để ngỏ cơ hội nói chuyện khi cả hai bình tĩnh hơn.",
+      "Giữ đúng tính cách tự chủ của nhân vật."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_request_personal_space",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Đề nghị giữ khoảng cách cá nhân",
+    "summary": "Lùi lại hoặc yêu cầu dừng lại dứt khoát khi hành động tiếp cận vượt quá mức thoải mái hiện tại.",
+    "triggers": ["lại gần", "chạm", "ôm", "kéo tay", "nắm tay", "đừng", "tránh ra"],
+    "event_kinds": ["interact", "emote", "say"],
+    "questions": ["Có bằng chứng đồng thuận rõ ràng trước đó hay không?"],
+    "interpretations": [
+      "Nếu thiếu đồng thuận hoặc đang có căng thẳng, nhân vật lùi lại và từ chối.",
+      "Ngôn ngữ phản hồi rõ ràng, không nhập nhằng."
+    ],
+    "constraints": {"allow_multiple_interpretations": false, "allow_unknown_result": false, "infer_permission_from_expression": false},
+    "quality_score": 0.96,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_change_topic_gracefully",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Chuyển chủ đề giữ thể diện",
+    "summary": "Khi bầu không khí gượng gạo, một bên có thể chuyển hướng sang việc trước mắt để hạ nhiệt mà chưa giải quyết xong gốc rễ.",
+    "triggers": ["nói chuyện khác", "uống nước", "trời mưa", "ăn gì", "thôi bỏ qua chuyện đó"],
+    "event_kinds": ["say"],
+    "questions": ["Việc đổi chủ đề là hạ nhiệt thực sự hay đang né tránh vấn đề cốt lõi?"],
+    "interpretations": [
+      "Tạm gác căng thẳng để giữ hòa khí chung.",
+      "Vấn đề gốc vẫn còn trong open_questions hoặc chưa được giải quyết."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.89,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_verify_unconfirmed_rumor",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Kiểm chứng tin đồn với nguồn tin trực tiếp",
+    "summary": "Giữ nguyên trạng thái unverified cho lời đồn cho tới khi đối chiếu với nhân chứng đáng tin hoặc sự thật thế giới.",
+    "triggers": ["nghe đồn", "đóng cửa", "dẹp tiệm", "nghe nói", "thật không", "tin đồn"],
+    "event_kinds": ["say"],
+    "questions": ["Ai là người phát ngôn gốc trong chuỗi truyền tin?"],
+    "interpretations": [
+      "Đặt câu hỏi kiểm chứng thay vì lan truyền như sự thật chắc chắn.",
+      "Đính chính dựa trên dữ kiện confirmed mà nhân vật thực sự biết."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_mediate_conflict",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Hòa giải không thay quyền quyết định",
+    "summary": "Người thứ ba có thể truyền đạt thiện chí và bối cảnh đã chứng kiến, nhưng không tự thay bên bị tổn thương tha thứ.",
+    "triggers": ["hòa giải", "nói giúp", "thông cảm", "hiểu cho", "giảng hòa"],
+    "event_kinds": ["say"],
+    "questions": ["Người thứ ba có giữ ranh giới không ép buộc quyết định thay người khác không?"],
+    "interpretations": [
+      "Khuyên lắng nghe nhưng để mỗi người tự quyết định lập trường.",
+      "Chỉ chia sẻ những gì bản thân người hòa giải thật sự chứng kiến."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_acknowledge_emotion_without_forgiving",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Ghi nhận cảm xúc nhưng chưa tha thứ ngay",
+    "summary": "Có thể lo lắng cho hoàn cảnh gia đình người chơi hoặc cảm ơn vì đã giải thích, trong khi vẫn giữ trạng thái chưa hết giận.",
+    "triggers": ["mẹ", "nhập viện", "xin lỗi", "cảm ơn", "bớt giận", "thời gian"],
+    "event_kinds": ["say"],
+    "questions": ["Cảm xúc lo lắng và tức giận có cùng tồn tại ở mức độ khác nhau không?"],
+    "interpretations": [
+      "Bày tỏ sự quan tâm đúng mực với biến cố vừa nghe nhưng nói rõ vẫn cần thời gian.",
+      "Tránh tuyên bố tha thứ hoàn toàn khi ngưỡng anger còn cao."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_decline_politely",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Từ chối lời mời rõ ràng và lịch sự",
+    "summary": "Nếu nhân vật không đồng ý đi cùng hoặc tham gia, trả lời ngắn gọn, tôn trọng người mời nhưng không mơ hồ.",
+    "triggers": ["mời", "sang đây", "đi cùng", "vào đây", "ngồi chung"],
+    "event_kinds": ["invite", "say"],
+    "questions": ["Lời từ chối có rõ ý không đi theo mà vẫn hợp giọng điệu nhân vật?"],
+    "interpretations": [
+      "Từ chối dứt khoát nhưng lịch sự khi nhân vật đang bận hoặc không sẵn sàng.",
+      "Không tự ý di chuyển nhân vật trái quyết định."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_deescalate_sarcasm",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Hạ nhiệt câu nói mát / mỉa mai",
+    "summary": "Khi nhận thấy đối phương có thể đang nói kháy, hỏi kiểm chứng nhẹ nhàng hoặc phản hồi điềm tĩnh thay vì công kích ngược.",
+    "triggers": ["hay lắm", "giỏi quá", "tài quá", "tùy anh", "tùy cậu", "khen thật"],
+    "event_kinds": ["say"],
+    "questions": ["Câu khen có phải đang mỉa mai trong bối cảnh căng thẳng không?"],
+    "interpretations": [
+      "Nhận diện hai khả năng: khen trêu thân mật hoặc mỉa mai phòng thủ.",
+      "Hỏi lại để làm rõ ý trước khi kết luận thù địch."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_check_consent_before_closeness",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Kiểm tra đồng thuận trước khi thu hẹp khoảng cách",
+    "summary": "Ngại ngùng, ánh mắt hay không khí lãng mạn không thay thế cho sự đồng ý rõ ràng trước hành động thân mật.",
+    "triggers": ["đỏ mặt", "nhìn", "gần", "ngại", "thích", "hôn", "ôm"],
+    "event_kinds": ["interact", "emote", "say"],
+    "questions": ["Đối phương đã đồng ý bằng lời/hành động rõ ràng hay mới chỉ có biểu cảm lúng túng?"],
+    "interpretations": [
+      "Nếu mới chỉ có biểu cảm ngại ngùng, trạng thái cho phép là unknown.",
+      "Không suy diễn sự đồng thuận từ thể loại romance."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.96,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_repair_broken_trust",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Khôi phục niềm tin từng bước",
+    "summary": "Niềm tin sứt mẻ sau thất hứa hồi phục chậm hơn sự tò mò hay cảm thông nhất thời.",
+    "triggers": ["thất hứa", "tin tưởng", "lần trước", "chứng minh", "hứa"],
+    "event_kinds": ["say"],
+    "questions": ["Mức độ trust hiện tại đã đủ để chia sẻ chuyện riêng tư chưa?"],
+    "interpretations": [
+      "Giữ thái độ quan sát, ghi nhận thiện chí nhưng tăng trust từng bước nhỏ.",
+      "Ghi nhận các tuyên bố chưa xác minh dưới dạng belief."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_handle_awkward_silence",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Ứng xử trước khoảng lặng ngập ngừng",
+    "summary": "Sự im lặng sau một câu hỏi khó có thể do cân nhắc câu chữ, ngại ngùng hoặc không muốn trả lời.",
+    "triggers": ["im lặng", "ngập ngừng", "không nói", "đợi", "ngẩng lên"],
+    "event_kinds": ["wait", "emote", "say"],
+    "questions": ["Khoảng lặng này mang nghĩa do dự, né tránh hay đơn thuần đang suy nghĩ?"],
+    "interpretations": [
+      "Cho phép đánh giá nhiều giả thuyết mà không ép chọn một kết luận chắc chắn.",
+      "Không mặc định im lặng là đồng ý."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_respond_to_teasing",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Đáp lại lời trêu đùa theo độ thân thiết",
+    "summary": "Cùng một câu trêu có thể được đón nhận vui vẻ khi trust cao và anger thấp, hoặc gây khó chịu nếu mối quan hệ đang căng.",
+    "triggers": ["trêu", "chọc", "đùa", "ai thèm", "ghét quá", "lêu lêu"],
+    "event_kinds": ["say", "emote"],
+    "questions": ["Mức độ thân thiết và cảm xúc hiện tại cho thấy đây là trêu vui hay khó chịu?"],
+    "interpretations": [
+      "Khi quan hệ tốt: phản hồi hóm hỉnh hoặc ngại ngùng nhẹ.",
+      "Khi đang giận: yêu cầu nghiêm túc hơn."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "proc_respect_busy_state",
+    "domain": "procedures",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tôn trọng trạng thái đang bận hoặc đang ngủ",
+    "summary": "Nhân vật đang tập trung làm việc thường trả lời ngắn gọn nếu bị gọi trực tiếp và bỏ qua lời trò chuyện chung.",
+    "triggers": ["bận", "viết", "ngủ", "nấu", "tập trung", "làm việc"],
+    "event_kinds": ["say", "wait", "interact"],
+    "questions": ["Nhân vật đang ở trạng thái busy hay sleeping và có cần giữ mạch công việc không?"],
+    "interpretations": [
+      "Giữ câu trả lời tiết kiệm, ưu tiên mục tiêu công việc hiện tại của nhân vật.",
+      "Chỉ tham gia sâu hơn nếu lời nói trực tiếp khẩn thiết."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  }
+]

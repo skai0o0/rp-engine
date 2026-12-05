@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from .budget import apply_cognition_budget, apply_expression_budget, compress_old_memories
 from .contracts import CognitiveProposal, ExpressionOutput, RetryRequest, TurnRequest
+from .knowledge import get_knowledge_status
 from .memory import apply_memory_decay, normalize_memory, record_turn_memories
 from .parser import parse_free_text
 from .providers import ModelResult as Result
@@ -160,6 +161,7 @@ def public_session(data: dict) -> dict:
         "id": data["id"],
         "scenario": data["scenario"],
         "world_id": state.get("world_id", "house"),
+        "genre": state.get("genre", "slice_of_life"),
         "branch_id": data["branch_id"],
         "version": data["version"],
         "scene": public_scene(state),
@@ -249,15 +251,20 @@ def public_inspector(data: dict) -> dict:
         )
 
     last_decision = []
+    last_knowledge = {}
     if (
         last_gen
         and isinstance(last_gen.get("plan"), dict)
         and isinstance(last_gen["plan"].get("expression"), dict)
     ):
         last_decision = deepcopy(last_gen["plan"]["expression"].get("trace") or [])
+        last_knowledge = deepcopy(last_gen["plan"]["expression"].get("knowledge") or {})
 
     return {
         "world_id": state.get("world_id", "house"),
+        "genre": state.get("genre", "slice_of_life"),
+        "knowledge_status": get_knowledge_status(),
+        "last_knowledge": last_knowledge,
         "branch_id": data["branch_id"],
         "version": data["version"],
         "clock": clock,
@@ -310,7 +317,11 @@ def _check_forbidden_outcomes(step: dict, folded_text: str) -> None:
         _FORGIVE_RE_1.search(folded_text) or _FORGIVE_RE_2.search(folded_text)
     ):
         raise TurnError("intent_reversal")
-    if "accept_physical_contact" in forbidden and _ACCEPT_CONTACT_RE.search(folded_text):
+    if (
+        "accept_physical_contact" in forbidden
+        or "override_refusal" in forbidden
+        or "treat_emotion_as_consent" in forbidden
+    ) and _ACCEPT_CONTACT_RE.search(folded_text):
         raise TurnError("intent_reversal")
     if (
         "accept_invitation" in forbidden
@@ -502,6 +513,19 @@ class TurnService:
 
                 # No transcript, full world payload, or deterministic disclosure sent to writer.
                 expression = plan["expression"]
+                if kn := expression.get("knowledge"):
+                    metrics["knowledge"] = {
+                        k: v
+                        for k, v in kn.items()
+                        if k
+                        in {
+                            "knowledge_version",
+                            "policy_version",
+                            "genre",
+                            "retrieved_reference_ids",
+                            "reference_tokens_est",
+                        }
+                    }
                 raw_writer_context = {
                     "steps": [
                         {

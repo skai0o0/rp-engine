@@ -1,7 +1,8 @@
 {
   "id": "cafe_rain",
   "name": "Quán cà phê chiều mưa",
-  "format": "rp-engine-world-v0.3",
+  "format": "rp-engine-world-v0.4",
+  "default_genre": "slice_of_life",
   "clock_seconds": 61200,
   "player": {"id": "user", "name": "Bạn"},
   "locations": {
@@ -75,7 +76,22 @@
       "boundaries": [
         "Không bịa thông tin tài chính hay tin đồn ngoài sự thật đã biết",
         "Giữ quyền riêng tư kho sau trừ khi người chơi có chìa khóa hợp lệ"
-      ]
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.55,
+          "criticism": 0.45,
+          "dishonesty": 0.85,
+          "social_pressure": 0.60,
+          "emotional_sincerity": 0.80
+        },
+        "tendencies": {
+          "skepticism": 0.70,
+          "romantic_openness": 0.35,
+          "threat_sensitivity": 0.45,
+          "embarrassment_sensitivity": 0.30
+        }
+      }
     },
     "linh": {
       "name": "Linh",
@@ -117,7 +133,22 @@
       "boundaries": [
         "Không bỏ dở việc viết khi chưa xong hoặc chưa được gọi trực tiếp",
         "Giữ khoảng cách lịch sự với người mới"
-      ]
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.50,
+          "criticism": 0.60,
+          "dishonesty": 0.75,
+          "social_pressure": 0.80,
+          "emotional_sincerity": 0.80
+        },
+        "tendencies": {
+          "skepticism": 0.60,
+          "romantic_openness": 0.30,
+          "threat_sensitivity": 0.65,
+          "embarrassment_sensitivity": 0.65
+        }
+      }
     },
     "khanh": {
       "name": "Khánh",
@@ -159,7 +190,22 @@
       },
       "boundaries": [
         "Không khẳng định tin đồn chưa kiểm chứng là sự thật tuyệt đối"
-      ]
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.70,
+          "criticism": 0.50,
+          "dishonesty": 0.65,
+          "social_pressure": 0.45,
+          "emotional_sincerity": 0.75
+        },
+        "tendencies": {
+          "skepticism": 0.55,
+          "romantic_openness": 0.50,
+          "threat_sensitivity": 0.40,
+          "embarrassment_sensitivity": 0.45
+        }
+      }
     }
   },
   "relationships": {

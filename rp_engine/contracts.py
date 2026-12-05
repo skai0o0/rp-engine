@@ -59,6 +59,13 @@ class Segment(Contract):
 class SessionCreate(Contract):
     scenario: Key = "golden"
     world_id: Key | None = None
+    genre: Key | None = None
+
+
+class GenreUpdateRequest(Contract):
+    genre: Key
+    expected_branch_id: Key
+    expected_state_version: int = Field(ge=0)
 
 
 class RetryRequest(Contract):
@@ -133,6 +140,7 @@ class Candidate(Contract):
     emotion_deltas: list[EmotionDelta] = Field(default_factory=list, max_length=4)
     belief_proposals: list[BeliefProposal] = Field(default_factory=list, max_length=2)
     new_questions: list[ShortText] = Field(default_factory=list, max_length=2)
+    reference_ids: list[Key] = Field(default_factory=list, max_length=6)
 
 
 class CognitiveProposal(Contract):

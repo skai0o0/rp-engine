@@ -610,6 +610,22 @@ class Store:
             )
             return self._session_view(db, session_id)
 
+    def update_genre(
+        self, session_id: str, genre_id: str, expected_branch_id: str, expected_version: int
+    ) -> dict:
+        """Update active genre presentation framing without mutating world facts or permissions."""
+        with self._transaction(write=True) as db:
+            self._check_head(self._head(db, session_id), expected_branch_id, expected_version)
+            self._require_idle(db, session_id)
+            snap = self._snapshot(db, expected_branch_id, expected_version)
+            state = json.loads(snap["state"])
+            state["genre"] = genre_id
+            db.execute(
+                "UPDATE snapshots SET state = ? WHERE branch_id = ? AND version = ?",
+                (_json(state), expected_branch_id, expected_version),
+            )
+            return self._session_view(db, session_id)
+
     def recover(self) -> None:
         """Call once on startup, before accepting requests or scheduling work."""
         with self._transaction(write=True) as db:

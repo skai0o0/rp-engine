@@ -1,0 +1,59 @@
+{
+  "emotions": [
+    "anger",
+    "trust",
+    "concern",
+    "curiosity",
+    "embarrassment",
+    "hesitation",
+    "warmth",
+    "guardedness",
+    "relief",
+    "skepticism"
+  ],
+  "speech_acts": [
+    "acknowledge",
+    "explain",
+    "ask",
+    "respond",
+    "decline",
+    "reassure",
+    "listen",
+    "tease",
+    "apologize",
+    "deflect"
+  ],
+  "social_concepts": [
+    "politeness_distance",
+    "face_saving",
+    "indirect_refusal",
+    "sarcasm_vs_praise",
+    "playful_banter",
+    "personal_boundary",
+    "consent_ambiguity",
+    "mixed_emotion",
+    "rumor_skepticism",
+    "mediated_conflict"
+  ],
+  "epistemic_status": [
+    "confirmed",
+    "unverified",
+    "verified_false",
+    "unknown"
+  ],
+  "modality": [
+    "direct_speech",
+    "whisper",
+    "shout",
+    "physical_action",
+    "facial_cue",
+    "silence"
+  ],
+  "evidence_types": [
+    "witnessed_dialogue",
+    "witnessed_emote",
+    "witnessed_interaction",
+    "world_fact",
+    "known_rumor"
+  ]
+}

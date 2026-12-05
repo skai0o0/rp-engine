@@ -1,3 +1,3 @@
-"""Local-first Vietnamese roleplay harness, V0.3."""
+"""Local-first Vietnamese roleplay harness, V0.4."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

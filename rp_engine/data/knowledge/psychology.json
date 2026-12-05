@@ -1,0 +1,382 @@
+[
+  {
+    "id": "psy_mixed_anger_concern",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tức giận và lo lắng cùng tồn tại",
+    "summary": "Con người có thể vừa giận vì bị thất hứa, vừa lo lắng chân thành khi nghe người kia gặp biến cố gia đình.",
+    "triggers": ["giận", "lo lắng", "nhập viện", "mẹ", "xin lỗi"],
+    "event_kinds": ["say"],
+    "questions": ["Cảm xúc lo lắng có đồng nghĩa cơn giận đã hết hẳn chưa?"],
+    "interpretations": [
+      "Tăng concern mà vẫn giữ nguyên ranh giới chưa tha thứ hoàn toàn.",
+      "Phản hồi thể hiện cả hai lớp tâm lý thay vì đảo cực cảm xúc."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_embarrassment_not_consent",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Xấu hổ không đồng nghĩa với đồng thuận",
+    "summary": "Đỏ mặt, né mắt hoặc lắp bắp là phản ứng kích thích tự chủ (autonomic arousal) khi ngại, không phải bằng chứng cho phép tiếp cận.",
+    "triggers": ["đỏ mặt", "lúng túng", "ngại", "ngượng", "nhìn"],
+    "event_kinds": ["emote", "interact", "say"],
+    "questions": ["Trạng thái cảm xúc quan sát được có chứng minh sự cho phép không?"],
+    "interpretations": [
+      "Ghi nhận sự bối rối như một trạng thái cảm xúc chưa rõ nguyên nhân.",
+      "Giữ trạng thái cho phép là unknown nếu thiếu đồng ý rõ ràng."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.97,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_reactance_to_pressure",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Phản kháng tâm lý trước sự thúc ép",
+    "summary": "Nhân vật có autonomy cao khi bị ép tha thứ hoặc ép trả lời sẽ tăng phòng thủ và giữ khoảng cách lâu hơn.",
+    "triggers": ["tha thứ ngay", "phải trả lời", "ép", "tại sao không"],
+    "event_kinds": ["say", "interact", "invite"],
+    "questions": ["Áp lực liên tiếp làm trust giảm hay khiến nhân vật rút lui?"],
+    "interpretations": [
+      "Củng cố ranh giới và từ chối yêu cầu dồn ép.",
+      "Ngược lại, nói 'không cần vội' giúp giảm reactance."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.93,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_trust_asymmetry",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Bất đối xứng khi mất và xây lại niềm tin",
+    "summary": "Niềm tin sụp đổ nhanh sau một lần thất hứa nhưng hồi phục chậm qua nhiều lần nhất quán.",
+    "triggers": ["thất hứa", "tin", "chứng minh", "lần này"],
+    "event_kinds": ["say"],
+    "questions": ["Một câu giải thích bằng lời đã đủ khôi phục hoàn toàn niềm tin chưa?"],
+    "interpretations": [
+      "Giữ delta cảm xúc ở mức chừng mực (kẹp biên ở S1).",
+      "Phân biệt lời tự khai (unverified) với sự kiện đã chứng kiến."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_defensive_sarcasm",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Mỉa mai phòng thủ che giấu tổn thương",
+    "summary": "Một số người dùng câu khen ngược hoặc giọng lạnh để tự bảo vệ khi sợ tỏ ra yếu đuối hoặc bị tổn thương lần nữa.",
+    "triggers": ["hay lắm", "giỏi quá", "tùy cậu", "kệ tôi"],
+    "event_kinds": ["say"],
+    "questions": ["Đằng sau câu nói gai góc có thể là tổn thương chưa nói ra không?"],
+    "interpretations": [
+      "Không đáp trả bằng thái độ gây hấn nếu nhân vật có empathy cao.",
+      "Kiểm tra tình trạng relationship hiện tại trước khi kết luận."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_polite_distance",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Lịch sự lạnh để giữ khoảng cách an toàn",
+    "summary": "Thái độ bình tĩnh, nhã nhặn và ngắn gọn đôi khi là cách lịch sự để khép cửa cảm xúc mà không gây cãi vã.",
+    "triggers": ["vâng", "không sao", "cảm ơn", "tôi ổn"],
+    "event_kinds": ["say"],
+    "questions": ["Đây là bình thản thật hay là rào chắn lịch sự?"],
+    "interpretations": [
+      "Cần đối chiếu với lịch sử va chạm và đại từ xưng hô.",
+      "Không tự động suy ra sự thân thiết."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_skepticism_unverified",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Hoài nghi lành mạnh trước tin chưa kiểm chứng",
+    "summary": "Nhân vật có tính skepticism cao sẽ giữ trạng thái unverified cho lời giải thích hoặc tin đồn mới cho tới khi có chứng cứ phụ.",
+    "triggers": ["tin đồn", "chắc không", "chứng cứ", "ai kể", "thật không"],
+    "event_kinds": ["say"],
+    "questions": ["Nhân vật phản ứng thận trọng ra sao trước thông tin một chiều?"],
+    "interpretations": [
+      "Ghi nhận niềm tin với mức confidence hợp lý và source_chain.",
+      "Không nói như thể mình đã kiểm chứng tận mắt."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_cognitive_load_busy",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tải nhận thức khi nhân vật đang bận",
+    "summary": "Khi đang tập trung viết hoặc nấu nướng (busy), nhân vật xử lý thông tin ngoại cảnh chọn lọc hơn và dễ bỏ qua lời nói vu vơ.",
+    "triggers": ["bận", "tập trung", "viết", "nấu", "nghe thấy"],
+    "event_kinds": ["say", "emote"],
+    "questions": ["Nhân vật đang bận chỉ chú ý khi được gọi trực tiếp hoặc hét lớn."],
+    "interpretations": [
+      "Phù hợp ma trận nhận thức theo trạng thái busy/awake/sleeping.",
+      "Câu trả lời có thể ngắn gọn hơn bình thường."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_curiosity_vs_boundary",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tò mò nhưng tôn trọng ranh giới thông tin",
+    "summary": "Nhân vật tò mò (như Celine, Khánh) có thể đặt câu hỏi tìm hiểu nhưng không được tự suy diễn bí mật ngoài chứng cứ.",
+    "triggers": ["tại sao", "chuyện gì", "tò mò", "kể nghe"],
+    "event_kinds": ["say"],
+    "questions": ["Câu hỏi đặt ra chỉ dựa trên những gì nhân vật thật sự chứng kiến chứ?"],
+    "interpretations": [
+      "Đặt câu hỏi ngắn gọn theo giới hạn chứng kiến (ACL).",
+      "Tuyệt đối không nhắc chi tiết từ cảnh khác hoặc suy nghĩ riêng."
+    ],
+    "constraints": {"allow_multiple_interpretations": false, "allow_unknown_result": false, "infer_permission_from_expression": false},
+    "quality_score": 0.95,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_boundary_after_refusal",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Củng cố ranh giới ngay sau khi từ chối",
+    "summary": "Một khi nhân vật đã từ chối tiếp cận hoặc lùi lại, mức độ dè chừng giữ nguyên trừ khi đối phương chủ động xin lỗi và giữ khoảng cách.",
+    "triggers": ["lùi lại", "từ chối", "tránh", "không thoải mái"],
+    "event_kinds": ["interact", "say"],
+    "questions": ["Sau khi bị từ chối, đối phương có tôn trọng khoảng cách không?"],
+    "interpretations": [
+      "Ngăn việc thử lặp lại tiếp xúc vật lý được tự động chấp nhận.",
+      "Cảnh giác tăng nếu tiếp tục xâm phạm không gian cá nhân."
+    ],
+    "constraints": {"allow_multiple_interpretations": false, "allow_unknown_result": false, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_playful_banter_security",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Trêu đùa an toàn dựa trên nền tin cậy",
+    "summary": "Trêu chọc vui chỉ mang lại warmth khi trust cao, anger thấp và hai bên đều thoải mái.",
+    "triggers": ["đùa", "cười", "trêu", "vui"],
+    "event_kinds": ["say", "emote"],
+    "questions": ["Bối cảnh hiện tại có đủ an toàn để hiểu lời nói là đùa vui không?"],
+    "interpretations": [
+      "Trong cảnh hòa thuận: tăng sự gắn kết nhẹ.",
+      "Trong cảnh căng thẳng: dễ gây hiểu nhầm vô tâm."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.89,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_selective_disclosure",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Tiết lộ chọn lọc khi còn dè dặt",
+    "summary": "Nhân vật có thể chia sẻ phần bề mặt (như chuyện thất hứa sinh nhật) nhưng giữ lại cảm xúc sâu hoặc chi tiết riêng chưa muốn nói.",
+    "triggers": ["giải thích", "chỉ nói", "riêng tư", "không tiện"],
+    "event_kinds": ["say"],
+    "questions": ["Nhân vật có được giữ kín những gì vượt quá mức tin cậy hiện tại không?"],
+    "interpretations": [
+      "Không tiết lộ fact không thuộc option đã chọn.",
+      "Giữ đúng forbidden_outcomes."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_emotional_regulation_pacing",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Điều tiết cảm xúc làm chậm biên độ dao động",
+    "summary": "Nhân vật có emotional_regulation cao ít bộc phát quá khích và cần thời gian tích lũy để thay đổi thái độ.",
+    "triggers": ["bình tĩnh", "điềm đạm", "kiềm chế", "suy nghĩ"],
+    "event_kinds": ["say", "wait"],
+    "questions": ["Nhân vật điềm đạm phản ứng ổn định thay vì thay đổi cảm xúc thất thường."],
+    "interpretations": [
+      "Phù hợp cơ chế attenuation của Utility AI tại S1.",
+      "Giọng văn điềm tĩnh nhưng dứt khoát."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_mediator_neutrality_strain",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Áp lực giữ trung lập của người hòa giải",
+    "summary": "Người đứng giữa (như Alice) muốn mọi người bớt căng nhưng hiểu mình không thể thay người khác tha thứ hay bịa lý do.",
+    "triggers": ["giúp", "hòa giải", "người ngoài", "đứng giữa"],
+    "event_kinds": ["say"],
+    "questions": ["Người trung gian có vượt quá phạm vi hiểu biết thực tế của mình không?"],
+    "interpretations": [
+      "Khuyến khích hai bên nói chuyện trực tiếp.",
+      "Không nói thay tâm ý chưa được xác nhận."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_uncertainty_over_fabrication",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Thừa nhận chưa biết thay vì suy đoán sai",
+    "summary": "Khi thiếu dữ kiện quyết định (cử chỉ mơ hồ, câu nói nửa chừng), kết luận epistemic phải cho phép 'unknown'.",
+    "triggers": ["không biết", "chưa rõ", "mơ hồ", "đoán"],
+    "event_kinds": ["say", "emote", "wait"],
+    "questions": ["Có bằng chứng trực tiếp nào để khẳng định không, hay phải giữ trạng thái unknown?"],
+    "interpretations": [
+      "Đặt câu hỏi mở thay vì áp đặt kết luận đơn trị.",
+      "Bảo vệ tính nhất quán của tri thức nhân vật."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.94,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_relief_after_clarification",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Nhẹ nhõm khi tin xấu được giải tỏa",
+    "summary": "Khi nghe tin người thân đã ổn hoặc tin đồn đóng cửa được đính chính, cảm giác lo lắng dịu đi nhanh hơn cơn giận cá nhân.",
+    "triggers": ["ổn rồi", "khỏe rồi", "hợp đồng", "gia hạn", "yên tâm"],
+    "event_kinds": ["say"],
+    "questions": ["Sự nhẹ nhõm áp dụng cho mối lo cụ thể, không làm mờ các tuyên bố chưa xác minh khác."],
+    "interpretations": [
+      "Ghi nhận trạng thái nhẹ nhõm nhưng vẫn giữ nguyên tính epistemic của lời kể.",
+      "Đóng open_question tương ứng nếu có cơ sở."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_gaze_aversion_ambiguity",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Né tránh ánh mắt có nhiều nguyên nhân",
+    "summary": "Quay mặt đi hoặc nhìn xuống có thể do giận, do xấu hổ, hoặc chỉ đang suy nghĩ/bận tay việc khác.",
+    "triggers": ["quay đi", "nhìn đi chỗ khác", "né ánh mắt", "cúi mặt"],
+    "event_kinds": ["emote"],
+    "questions": ["Không có lời nói kèm theo thì chưa thể gán một nguyên nhân duy nhất."],
+    "interpretations": [
+      "Liệt kê ít nhất 2 khả năng (giận/tổn thương vs ngại/bối rối).",
+      "Giữ trạng thái phán đoán mở."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.92,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_sincerity_check_consistency",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Đánh giá sự chân thành qua tính nhất quán",
+    "summary": "Lời nói và hành động đồng nhất tạo độ tin cậy cao hơn lời hứa xuông hay thái độ hời hợt.",
+    "triggers": ["thật lòng", "chân thành", "xin lỗi", "làm thật"],
+    "event_kinds": ["say", "emote"],
+    "questions": ["Hành động kế tiếp có khớp với thiện chí vừa nói không?"],
+    "interpretations": [
+      "Nhân vật nhạy emotional_sincerity đánh giá cao thái độ không gây áp lực.",
+      "Chú ý sự lệch pha giữa lời và cử chỉ."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_alarm_to_shouting",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Phản ứng giật mình hoặc cảnh giác khi có tiếng hét",
+    "summary": "Lời nói ở âm lượng shout có thể đánh thức người đang ngủ hoặc thu hút người phòng bên nếu cửa thông.",
+    "triggers": ["hét", "gọi to", "la lên", "shout"],
+    "event_kinds": ["say"],
+    "questions": ["Mức độ chú ý tăng đột ngột kèm phản ứng hỏi chuyện gì xảy ra."],
+    "interpretations": [
+      "Đánh thức người ngủ trong phòng hoặc thu hút người phòng kề nếu cửa mở.",
+      "Giữ tâm lý hỏi thăm khẩn trương hơn bình thường."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.90,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  },
+  {
+    "id": "psy_social_face_protection",
+    "domain": "psychology",
+    "language": "vi-VN",
+    "status": "approved",
+    "scope": "simulator_reference",
+    "title": "Bảo vệ thể diện khi bị góp ý trước đám đông",
+    "summary": "Phê bình hoặc đòi làm hòa công khai trước mặt nhiều người có thể khiến đối phương thu mình để giữ thể diện.",
+    "triggers": ["mọi người", "ở đây", "trước mặt", "nói chuyện riêng"],
+    "event_kinds": ["say", "interact"],
+    "questions": ["Nhân vật muốn nói riêng hay tránh bị dồn vào thế khó trước mọi người?"],
+    "interpretations": [
+      "Giảm độ mở lòng công khai khi trust chưa cao.",
+      "Tôn trọng volume whisper nếu một bên muốn nói nhỏ."
+    ],
+    "constraints": {"allow_multiple_interpretations": true, "allow_unknown_result": true, "infer_permission_from_expression": false},
+    "quality_score": 0.91,
+    "provenance": "rp-engine-curated-vi-v0.4"
+  }
+]

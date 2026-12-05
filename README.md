@@ -1,8 +1,13 @@
-# RP Engine V0.3
+# RP Engine V0.4
 
-Vertical slice nhập vai tiếng Việt, local-first: hỗ trợ đa thế giới, vật phẩm/túi đồ, nhận thức âm lượng/trạng thái, Action Resolution (NPC Agency), Hybrid Memory RAG (`FTS5 + Semantic/RRF`), Living World DES & Mục tiêu, Context Budget `L0–L4`, Quản lý phiên & 3 chế độ Retry. [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md) · [Lộ trình & Simulation Tests](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md).
+Vertical slice nhập vai tiếng Việt, local-first: tích hợp Level 7 Cognitive Knowledge & Interpretation Engine (`120+` bản ghi ngữ dụng Việt `vi-VN`, `BoundaryResolver` bất biến theo thể loại, `reduce_appraisal` dựa trên chứng cứ), đa thế giới, vật phẩm/túi đồ, Action Resolution (NPC Agency), Hybrid Memory RAG (`FTS5 + Semantic/RRF`), Living World DES, Context Budget `L0–L4`, Quản lý phiên & 3 chế độ Retry. [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md) · [Lộ trình & Simulation Tests](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md).
 
 ## Tính năng qua các phiên bản
+
+### V0.4 (Level 7: Cognitive Knowledge & Interpretation Engine)
+- **Kho tri thức ngữ dụng tiếng Việt (`rp_engine/data/knowledge/`, `knowledge.py`):** 120 bản ghi `vi-VN` được duyệt (`culture_vi`, `situations`, `psychology`, `procedures`, `contrastive_examples`), phân tách rạch ròi `scope=simulator_reference` khỏi ký ức nhân vật và `world_truths`.
+- **BoundaryResolver & Epistemic Policy (`epistemic_and_agency_v1`):** tách biệt sắc thái thể loại (`slice_of_life`, `romance_slice_of_life`, `drama`, `comedy`, `mystery`, `horror`, `fantasy`) khỏi quyền đồng thuận vật lý (`genre_is_not_permission`, `observed_emotion_is_not_permission`); hỗ trợ đổi thể loại theo phiên qua `POST /api/v1/sessions/{id}/genre` và tra cứu trạng thái `GET /api/v1/knowledge/status`.
+- **Cognitive Knowledge Router & Appraisal Reducer:** truy xuất theo ACL với `reference_token_budget <= 1,200` (nằm trong ngân sách Cognition `8,000` token, 0 LLM call phụ trợ) và bộ kiểm thử Level 7 `16` danh mục + Ablation (`tests/cognitive_knowledge/`).
 
 ### V0.3 (V0.3a + V0.3b)
 - **Đa thế giới & Character Packs (`worlds.py`):** tích hợp sẵn `Ngôi nhà chung` (`house.json`) và `Quán cà phê chiều mưa` (`worlds/cafe_rain.json`), hỗ trợ nạp thêm gói JSON từ `RP_WORLDS_DIR` và API `GET /api/v1/worlds`.
