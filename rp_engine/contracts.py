@@ -73,6 +73,21 @@ class RetryRequest(Contract):
     expected_state_version: int = Field(ge=0)
     branch_id: Key
     mode: Literal["expression", "decision", "full"] = "expression"
+    recompile_acc: bool = False
+
+
+class AccUpdateRequest(Contract):
+    enabled: bool
+    mode: Literal["automatic", "advanced", "expert"] = "automatic"
+    entries: list[dict] = Field(default_factory=list, max_length=60)
+    limits: dict | None = None
+    expected_branch_id: Key
+    expected_state_version: int = Field(ge=0)
+
+
+class AccPreviewRequest(Contract):
+    draft_text: Text | None = None
+    view_scope: Literal["player", "debug"] = "debug"
 
 
 class SessionImportRequest(Contract):

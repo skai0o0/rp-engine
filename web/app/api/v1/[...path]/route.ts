@@ -26,6 +26,8 @@ const errors = new Set([
   "unknown_world",
   "unknown_scenario",
   "unknown_genre",
+  "invalid_acc_entry",
+  "acc_cognition_invalidated",
 ]);
 
 function match(parts: string[], method: string) {
@@ -38,6 +40,9 @@ function match(parts: string[], method: string) {
   if (parts.length === 2 && method === "GET" && resource === "knowledge" && session === "status") {
     return true;
   }
+  if (parts.length === 2 && method === "GET" && resource === "acc" && session === "presets") {
+    return true;
+  }
   if (resource !== "sessions") return false;
   if (parts.length === 2) {
     if (method === "POST") return session === "import";
@@ -47,7 +52,7 @@ function match(parts: string[], method: string) {
   if (!id.test(session)) return false;
   if (method === "GET") {
     return (
-      (parts.length === 3 && (area === "inspector" || area === "export")) ||
+      (parts.length === 3 && (area === "inspector" || area === "export" || area === "acc")) ||
       (area === "generations" &&
         id.test(name) &&
         (parts.length === 4 || (parts.length === 5 && action === "stream")))
@@ -55,7 +60,8 @@ function match(parts: string[], method: string) {
   }
   if (method === "POST") {
     return (
-      (parts.length === 3 && (area === "turns" || area === "genre")) ||
+      (parts.length === 3 && (area === "turns" || area === "genre" || area === "acc")) ||
+      (parts.length === 4 && area === "acc" && name === "preview") ||
       (parts.length === 4 && area === "branches" && name === "switch") ||
       (parts.length === 5 && area === "generations" && id.test(name) && action === "retry")
     );

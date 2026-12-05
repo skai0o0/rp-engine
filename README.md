@@ -1,8 +1,13 @@
-# RP Engine V0.4
+# RP Engine V0.5
 
-Vertical slice nhập vai tiếng Việt, local-first: tích hợp Level 7 Cognitive Knowledge & Interpretation Engine (`120+` bản ghi ngữ dụng Việt `vi-VN`, `BoundaryResolver` bất biến theo thể loại, `reduce_appraisal` dựa trên chứng cứ), đa thế giới, vật phẩm/túi đồ, Action Resolution (NPC Agency), Hybrid Memory RAG (`FTS5 + Semantic/RRF`), Living World DES, Context Budget `L0–L4`, Quản lý phiên & 3 chế độ Retry. [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md) · [Lộ trình & Simulation Tests](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md).
+Vertical slice nhập vai tiếng Việt, local-first: tích hợp Level 8 Advanced Context Control (ACC), Level 7 Cognitive Knowledge & Interpretation Engine (`120` bản ghi ngữ dụng Việt `vi-VN`), đa thế giới, vật phẩm/túi đồ, Action Resolution (NPC Agency), Hybrid Memory RAG (`FTS5 + Semantic/RRF`), Living World DES, Context Budget `L0–L4`, Quản lý phiên & 3 chế độ Retry. [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md) · [Lộ trình & Simulation Tests](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md).
 
 ## Tính năng qua các phiên bản
+
+### V0.5 (Level 8: Advanced Context Control — ACC)
+- **Unified Injection Registry & Presets (`acc.py`, `data/acc/presets.json`):** hợp nhất Lorebook, Author's Note, Style, Example Dialogue theo 3 mức (`automatic` mặc định tắt, `advanced`, `expert`), kiểm tra an toàn chống code execution/ReDoS và phân tách trust boundary `untrusted_data` (`allow_core_prompt_override: false`).
+- **Typed Trigger Evaluator & Compiler 2 chặng (`0` LLM call phụ trợ):** hỗ trợ `always`, `keyword`, `regex`, `semantic`, `entity`, `location`, `emotion`, `activity`, `speaker` và `recursive` có visited set/giới hạn độ sâu; ngân sách tùy chọn (`1,000` Cognition / `800` Expression) nằm hoàn toàn trong ngân sách tổng.
+- **Branch-Scoped Persistence & Local Prompt Inspector:** bảng SQLite `acc_branch_states` sao chép theo Copy-on-Fork, `POST /api/v1/sessions/{id}/acc/preview` (0 LLM call, ẩn dữ liệu bí mật theo góc nhìn), vô hiệu hóa checkpoint S1/S2 khi sửa Cognition ACC (`recompile_acc`).
 
 ### V0.4 (Level 7: Cognitive Knowledge & Interpretation Engine)
 - **Kho tri thức ngữ dụng tiếng Việt (`rp_engine/data/knowledge/`, `knowledge.py`):** 120 bản ghi `vi-VN` được duyệt (`culture_vi`, `situations`, `psychology`, `procedures`, `contrastive_examples`), phân tách rạch ròi `scope=simulator_reference` khỏi ký ức nhân vật và `world_truths`.

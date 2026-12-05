@@ -211,3 +211,29 @@ test("level 7 genre switch and cognitive reference knowledge inspector", async (
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
 });
+
+test("level 8 acc configuration, local prompt preview, and mobile reflow", async ({ page }) => {
+  await open(page, "golden");
+  const inspectorPanel = page.getByRole("region", { name: "Live Inspector" });
+  await inspectorPanel.getByRole("tab", { name: "ACC / Lore" }).click();
+
+  await inspectorPanel.getByLabel("Gói mẫu / Lorebook sẵn có").selectOption("house_lore_pack");
+  await inspectorPanel.getByRole("button", { name: "Nạp gói mẫu" }).click();
+  await inspectorPanel.getByRole("button", { name: "Lưu ACC" }).click();
+  await expect(inspectorPanel.getByText(/p2 · 3 mục/)).toBeVisible();
+
+  await inspectorPanel.getByLabel("Kiểm tra Prompt Inspector (0 call)").fill("Chuyện sinh nhật hôm qua");
+  await inspectorPanel.getByRole("button", { name: "Xem trước ngữ cảnh (0 call)" }).click();
+  await expect(inspectorPanel.getByText(/Preview ACC \(p2\)/)).toBeVisible();
+  await expect(inspectorPanel.getByText(/bella_birthday_note|living_room_warmth/).first()).toBeVisible();
+
+  await page.getByRole("tab", { name: "Nhập tự do" }).click();
+  await page.getByLabel("Nội dung tự do").fill('"Chào Alice, chuyện sinh nhật hôm qua sao rồi?"');
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+
+  for (const width of [320, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});

@@ -11,6 +11,7 @@ from unicodedata import normalize
 
 from pydantic import ValidationError
 
+from .acc import cognition_acc_hash, compile_acc_stage, default_acc_config
 from .budget import apply_cognition_budget, apply_expression_budget, compress_old_memories
 from .contracts import CognitiveProposal, ExpressionOutput, RetryRequest, TurnRequest
 from .knowledge import get_knowledge_status
@@ -157,11 +158,18 @@ def public_generation(gen: dict | None) -> dict | None:
 def public_session(data: dict) -> dict:
     state = data["state"]
     world = world_for_state(state)
+    acc_cfg = state.get("acc") or default_acc_config()
     return {
         "id": data["id"],
         "scenario": data["scenario"],
         "world_id": state.get("world_id", "house"),
         "genre": state.get("genre", "slice_of_life"),
+        "acc": {
+            "enabled": bool(acc_cfg.get("enabled", False)),
+            "mode": acc_cfg.get("mode", "automatic"),
+            "profile_version": int(acc_cfg.get("profile_version", 1)),
+            "entry_count": len(acc_cfg.get("entries") or []),
+        },
         "branch_id": data["branch_id"],
         "version": data["version"],
         "scene": public_scene(state),
@@ -263,6 +271,9 @@ def public_inspector(data: dict) -> dict:
     return {
         "world_id": state.get("world_id", "house"),
         "genre": state.get("genre", "slice_of_life"),
+        "acc": deepcopy(state.get("acc") or default_acc_config()),
+        "acc_runtime": deepcopy(state.get("acc_runtime") or {"counters": {}}),
+        "last_acc": deepcopy((last_gen or {}).get("metrics", {}).get("acc") or {}),
         "knowledge_status": get_knowledge_status(),
         "last_knowledge": last_knowledge,
         "branch_id": data["branch_id"],
@@ -383,6 +394,9 @@ class TurnService:
         self, session_id: str, req: TurnRequest | RetryRequest, retry_of: str | None = None
     ) -> dict:
         retry_mode = getattr(req, "mode", "expression") if retry_of is not None else "expression"
+        recompile_acc = (
+            bool(getattr(req, "recompile_acc", False)) if retry_of is not None else False
+        )
         if isinstance(req, TurnRequest):
             if req.raw_text is not None:
                 base_state = self.store.snapshot_state(
@@ -406,7 +420,14 @@ class TurnService:
             raise TurnError("no_public_intent")
         fingerprint = hashlib.sha256(
             json.dumps(
-                [req.branch_id, req.expected_state_version, retry_of, retry_mode, segments],
+                [
+                    req.branch_id,
+                    req.expected_state_version,
+                    retry_of,
+                    retry_mode,
+                    recompile_acc,
+                    segments,
+                ],
                 sort_keys=True,
                 ensure_ascii=False,
             ).encode()
@@ -423,7 +444,7 @@ class TurnService:
         )
         if created:
             task = asyncio.create_task(
-                self._run(session_id, gen["id"], segments, retry_of, retry_mode)
+                self._run(session_id, gen["id"], segments, retry_of, retry_mode, recompile_acc)
             )
             self.tasks[task] = (session_id, gen["id"])
             task.add_done_callback(lambda done: self.tasks.pop(done, None))
@@ -447,6 +468,7 @@ class TurnService:
         segments: list[dict],
         retry_of: str | None,
         retry_mode: str = "expression",
+        recompile_acc: bool = False,
     ) -> None:
         calls = 0
         mark = monotonic()
@@ -473,6 +495,10 @@ class TurnService:
                         if not effective_segments:
                             raise TurnError("retry_unavailable")
                     base = self.store.base_state(session_id, gen_id)["state"]
+                    if retry_of is not None:
+                        active_acc = self.store.session(session_id)["state"].get("acc")
+                        if active_acc is not None:
+                            base["acc"] = deepcopy(active_acc)
                     projected, cognitive_context = project_turn(base, effective_segments)
                     if cognitive_context["actors"]:
                         budgeted_cog, cog_budget = apply_cognition_budget(cognitive_context)
@@ -487,7 +513,12 @@ class TurnService:
                         report("decision")
                         proposal = {"candidates": []}
                     new_state, expression = plan_turn(projected, cognitive_context, proposal)
-                    plan = {"state": new_state, "expression": expression, "proposal": proposal}
+                    plan = {
+                        "state": new_state,
+                        "expression": expression,
+                        "proposal": proposal,
+                        "acc_cognition_hash": cognition_acc_hash(base.get("acc") or {}),
+                    }
                     self.store.save_plan(session_id, gen_id, plan)
                 elif retry_mode == "decision":
                     saved = self.store.generation(session_id, gen_id)
@@ -496,6 +527,10 @@ class TurnService:
                     if not old_plan or not effective_segments or "proposal" not in old_plan:
                         raise TurnError("retry_unavailable")
                     base = self.store.base_state(session_id, gen_id)["state"]
+                    if retry_of is not None:
+                        active_acc = self.store.session(session_id)["state"].get("acc")
+                        if active_acc is not None:
+                            base["acc"] = deepcopy(active_acc)
                     projected, cognitive_context = project_turn(base, effective_segments)
                     report("decision")
                     new_state, expression = plan_turn(
@@ -505,6 +540,7 @@ class TurnService:
                         "state": new_state,
                         "expression": expression,
                         "proposal": old_plan["proposal"],
+                        "acc_cognition_hash": cognition_acc_hash(base.get("acc") or {}),
                     }
                 else:
                     plan = self.store.generation(session_id, gen_id).get("plan")
@@ -526,16 +562,78 @@ class TurnService:
                             "reference_tokens_est",
                         }
                     }
+                acc_for_expression = plan["state"].get("acc") or default_acc_config()
+                if retry_of is not None and retry_mode == "expression" and recompile_acc:
+                    active_acc = (
+                        self.store.session(session_id)["state"].get("acc") or default_acc_config()
+                    )
+                    if cognition_acc_hash(active_acc) != plan.get("acc_cognition_hash", ""):
+                        raise TurnError("acc_cognition_invalidated")
+                    acc_for_expression = active_acc
+
                 raw_writer_context = {
                     "steps": [
                         {
                             k: deepcopy(v)
                             for k, v in step.items()
-                            if k not in {"disclosure", "disclosure_terms"}
+                            if k not in {"disclosure", "disclosure_terms", "acc_context"}
                         }
                         for step in expression["steps"]
                     ]
                 }
+                compiled_exp = None
+                if acc_for_expression.get("enabled") and raw_writer_context["steps"]:
+                    step_state = plan["state"]
+                    step_world = world_for_state(step_state)
+                    auth_exp: dict[str, dict] = {}
+                    for st in expression["steps"]:
+                        sid_actor = st["speaker_id"]
+                        text_bits = []
+                        if heard := st.get("heard_speech"):
+                            text_bits.append(str(heard.get("text", "")))
+                        text_bits.extend(str(mem) for mem in (st.get("memories") or []))
+                        entities = {
+                            sid_actor,
+                            *(str(f.get("id", "")) for f in (st.get("facts") or [])),
+                        }
+                        auth_exp[sid_actor] = {
+                            "text": " ".join(text_bits),
+                            "entities": entities,
+                            "location": step_state["positions"].get(sid_actor, ""),
+                            "speaker_id": sid_actor,
+                        }
+                    compiled_exp = compile_acc_stage(
+                        step_world,
+                        step_state,
+                        stage="expression",
+                        authorized_by_actor=auth_exp,
+                        acc_override=acc_for_expression,
+                    )
+                    for st in raw_writer_context["steps"]:
+                        if acc_items := compiled_exp["per_actor"].get(st["speaker_id"]):
+                            st["acc_context"] = acc_items
+
+                acc_cog_meta = expression.get("acc_cognition") or {}
+                if acc_cog_meta.get("enabled") or (compiled_exp and compiled_exp.get("enabled")):
+                    cog_ids = list(acc_cog_meta.get("active_entry_ids") or [])
+                    exp_ids = list((compiled_exp or {}).get("active_entry_ids") or [])
+                    metrics["acc"] = {
+                        "enabled": True,
+                        "mode": str(
+                            (compiled_exp or acc_cog_meta).get(
+                                "mode", acc_for_expression.get("mode")
+                            )
+                        ),
+                        "profile_version": int(acc_for_expression.get("profile_version", 1)),
+                        "cognition_hash": str(plan.get("acc_cognition_hash") or ""),
+                        "cognition_tokens_est": int(acc_cog_meta.get("tokens_est", 0)),
+                        "expression_tokens_est": int((compiled_exp or {}).get("tokens_est", 0)),
+                        "active_entry_ids": list(dict.fromkeys([*cog_ids, *exp_ids])),
+                        "context_hash": str((compiled_exp or {}).get("context_hash") or ""),
+                        "cognition_trace": deepcopy(acc_cog_meta.get("trace") or {}),
+                        "expression_trace": deepcopy((compiled_exp or {}).get("trace") or {}),
+                    }
+
                 writer_context, exp_budget = apply_expression_budget(raw_writer_context)
                 if expression["steps"]:
                     budget_metrics["expression_tokens_est"] = exp_budget["expression_tokens_est"]
@@ -553,6 +651,17 @@ class TurnService:
                     written = ExpressionOutput(messages=[])
                 batch = render_batch(expression, written)
                 committed_state = deepcopy(plan["state"])
+                if retry_of is not None and recompile_acc:
+                    committed_state["acc"] = deepcopy(acc_for_expression)
+                if acc_cog_meta.get("next_counters") or (
+                    compiled_exp and compiled_exp.get("next_counters")
+                ):
+                    counters = committed_state.setdefault("acc_runtime", {}).setdefault(
+                        "counters", {}
+                    )
+                    for stage_res in (acc_cog_meta, compiled_exp or {}):
+                        for eid, cdata in (stage_res.get("next_counters") or {}).items():
+                            counters[eid] = deepcopy(cdata)
                 visible_npc_texts = [item["text"] for item in batch if item["kind"] == "npc"]
                 visible_idx = 0
                 npc_texts: dict[str, str] = {}

@@ -22,6 +22,10 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type UIEvent } from "react";
 import type {
+  AccEntry,
+  AccMode,
+  AccPreset,
+  AccPreview,
   DoorExit,
   Generation,
   GenreInfo,
@@ -364,6 +368,10 @@ export function Inspector({
   inspector,
   genres,
   onChangeGenre,
+  accPresets,
+  accPreview,
+  onSaveAcc,
+  onPreviewAcc,
   inspectorScope,
   onScopeChange,
   locked,
@@ -379,6 +387,10 @@ export function Inspector({
   inspector: InspectorData | null;
   genres: GenreInfo[];
   onChangeGenre: (genre: string) => void;
+  accPresets: AccPreset[];
+  accPreview: AccPreview | null;
+  onSaveAcc: (next: { enabled: boolean; mode: AccMode; entries: AccEntry[] }) => void;
+  onPreviewAcc: (draftText?: string) => Promise<void>;
   inspectorScope: "debug" | "player";
   onScopeChange: (scope: "debug" | "player") => void;
   locked: boolean;
@@ -388,12 +400,29 @@ export function Inspector({
   onExportSession: (id: string) => Promise<Record<string, unknown> | null>;
   onImportSession: (payload: Record<string, unknown>) => Promise<void>;
 }) {
-  const [tab, setTab] = useState<"characters" | "decision">("characters");
+  const [tab, setTab] = useState<"characters" | "decision" | "acc">("characters");
   const [selectedSessionId, setSelectedSessionId] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState("");
   const [exportPreview, setExportPreview] = useState("");
+  const [accEnabled, setAccEnabled] = useState(false);
+  const [accMode, setAccMode] = useState<AccMode>("automatic");
+  const [accEntries, setAccEntries] = useState<AccEntry[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState("house_lore_pack");
+  const [newEntryId, setNewEntryId] = useState("");
+  const [newEntryKind, setNewEntryKind] = useState<AccEntry["kind"]>("knowledge");
+  const [newEntryKeyword, setNewEntryKeyword] = useState("");
+  const [newEntryContent, setNewEntryContent] = useState("");
+  const [previewDraft, setPreviewDraft] = useState("");
+
+  useEffect(() => {
+    if (inspector?.acc) {
+      setAccEnabled(inspector.acc.enabled);
+      setAccMode(inspector.acc.mode);
+      setAccEntries(inspector.acc.entries ?? []);
+    }
+  }, [session?.id, session?.branch_id, inspector?.acc?.profile_version]);
   const scene = session?.scene;
   const branch = session?.branches.find((item) => item.id === session.branch_id);
   const inventory = session?.inventory ?? [];
@@ -767,6 +796,15 @@ export function Inspector({
                 >
                   Quyết định
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "acc"}
+                  className={`tab-pill${tab === "acc" ? " active" : ""}`}
+                  onClick={() => setTab("acc")}
+                >
+                  ACC / Lore
+                </button>
               </div>
               {tab === "characters" ? (
                 <div className="inspector-stack">
@@ -900,6 +938,217 @@ export function Inspector({
                     );
                   })}
                 </div>
+              ) : tab === "acc" ? (
+                <div className="inspector-stack">
+                  <div className="inspector-card">
+                    <div className="inspector-card-head">
+                      <strong>Điều khiển ngữ cảnh (ACC)</strong>
+                      <span className={`tag ${accEnabled ? "green" : "neutral"}`}>
+                        p{inspector.acc?.profile_version ?? 1} · {accEntries.length} mục
+                      </span>
+                    </div>
+                    <div className="session-actions">
+                      <label htmlFor="acc-enabled-toggle" className="field-label">
+                        <input
+                          id="acc-enabled-toggle"
+                          type="checkbox"
+                          checked={accEnabled}
+                          disabled={locked}
+                          onChange={(event) => setAccEnabled(event.target.checked)}
+                        />{" "}
+                        Bật ACC
+                      </label>
+                      <select
+                        id="acc-mode-select"
+                        aria-label="Chế độ ACC"
+                        value={accMode}
+                        disabled={locked}
+                        onChange={(event) => setAccMode(event.target.value as AccMode)}
+                      >
+                        <option value="automatic">Tự động</option>
+                        <option value="advanced">Nâng cao</option>
+                        <option value="expert">Chuyên gia</option>
+                      </select>
+                    </div>
+                    {accPresets.length > 0 && (
+                      <div className="inspector-sub">
+                        <label htmlFor="acc-preset-select" className="field-label">
+                          Gói mẫu / Lorebook sẵn có
+                        </label>
+                        <div className="session-actions">
+                          <select
+                            id="acc-preset-select"
+                            value={selectedPresetId}
+                            disabled={locked}
+                            onChange={(event) => setSelectedPresetId(event.target.value)}
+                          >
+                            {accPresets.map((preset) => (
+                              <option key={preset.id} value={preset.id}>
+                                {preset.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="button secondary"
+                            disabled={locked}
+                            onClick={() => {
+                              const found = accPresets.find((p) => p.id === selectedPresetId);
+                              if (!found) return;
+                              setAccEnabled(found.enabled);
+                              setAccMode(found.mode);
+                              setAccEntries(found.entries);
+                            }}
+                          >
+                            Nạp gói mẫu
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="inspector-sub">
+                      <span className="sub-label">Thêm mục Lore / Note</span>
+                      <div className="session-actions">
+                        <input
+                          aria-label="Mã mục ACC"
+                          placeholder="vd: note_01"
+                          value={newEntryId}
+                          disabled={locked}
+                          onChange={(event) => setNewEntryId(event.target.value)}
+                        />
+                        <select
+                          aria-label="Loại mục ACC"
+                          value={newEntryKind}
+                          disabled={locked}
+                          onChange={(event) => setNewEntryKind(event.target.value as AccEntry["kind"])}
+                        >
+                          <option value="knowledge">Lorebook</option>
+                          <option value="instruction">Author Note</option>
+                          <option value="style">Style</option>
+                          <option value="example">Example</option>
+                        </select>
+                      </div>
+                      <input
+                        aria-label="Từ khóa kích hoạt"
+                        placeholder="Từ khóa (trống = luôn bật)"
+                        value={newEntryKeyword}
+                        disabled={locked}
+                        onChange={(event) => setNewEntryKeyword(event.target.value)}
+                      />
+                      <textarea
+                        aria-label="Nội dung mục ACC"
+                        rows={2}
+                        placeholder="Nhập dữ kiện hoặc gợi ý văn phong..."
+                        value={newEntryContent}
+                        disabled={locked}
+                        onChange={(event) => setNewEntryContent(event.target.value)}
+                      />
+                      <div className="session-actions">
+                        <button
+                          type="button"
+                          className="button secondary"
+                          disabled={locked || !newEntryId.trim() || !newEntryContent.trim()}
+                          onClick={() => {
+                            const kw = newEntryKeyword.trim();
+                            const entry: AccEntry = {
+                              id: newEntryId.trim(),
+                              enabled: true,
+                              kind: newEntryKind,
+                              content: newEntryContent.trim(),
+                              target_models: ["cognition", "expression"],
+                              access_policy: "perception_or_known",
+                              activation: kw ? { type: "keyword", keywords: [kw] } : { type: "always" },
+                              placement: { section: "world_lore", priority: 70 },
+                            };
+                            setAccEntries((prev) => [
+                              ...prev.filter((e) => e.id !== entry.id),
+                              entry,
+                            ]);
+                            setNewEntryId("");
+                            setNewEntryKeyword("");
+                            setNewEntryContent("");
+                          }}
+                        >
+                          Thêm mục ACC
+                        </button>
+                        <button
+                          type="button"
+                          className="button primary"
+                          disabled={locked}
+                          onClick={() =>
+                            onSaveAcc({
+                              enabled: accEnabled,
+                              mode: accMode,
+                              entries: accEntries,
+                            })
+                          }
+                        >
+                          Lưu ACC
+                        </button>
+                      </div>
+                    </div>
+                    {accEntries.length > 0 && (
+                      <div className="inspector-sub">
+                        <span className="sub-label">Danh sách mục ({accEntries.length})</span>
+                        <ul className="mini-list" role="list">
+                          {accEntries.map((entry) => (
+                            <li key={entry.id}>
+                              <span>
+                                <code>{entry.id}</code> ({entry.kind})
+                              </span>
+                              <button
+                                type="button"
+                                className="text-button"
+                                disabled={locked}
+                                onClick={() =>
+                                  setAccEntries((prev) => prev.filter((item) => item.id !== entry.id))
+                                }
+                              >
+                                Xóa
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div className="inspector-sub">
+                      <label htmlFor="acc-preview-draft" className="field-label">
+                        Kiểm tra Prompt Inspector (0 call)
+                      </label>
+                      <div className="session-actions">
+                        <input
+                          id="acc-preview-draft"
+                          placeholder="Câu nháp tùy chọn để thử trigger..."
+                          value={previewDraft}
+                          onChange={(event) => setPreviewDraft(event.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="button secondary"
+                          onClick={() => void onPreviewAcc(previewDraft)}
+                        >
+                          Xem trước ngữ cảnh (0 call)
+                        </button>
+                      </div>
+                      {accPreview && (
+                        <div className="stage-metric-card">
+                          <div className="stage-metric-top">
+                            <strong>Preview ACC (p{accPreview.profile_version})</strong>
+                            <code>
+                              cog ~{accPreview.cognition.tokens_est} tok · exp ~
+                              {accPreview.expression.tokens_est} tok
+                            </code>
+                          </div>
+                          <p className="helper">
+                            Kích hoạt Cognition:{" "}
+                            {accPreview.cognition.active_entry_ids.join(", ") || "không có"} ·
+                            Expression:{" "}
+                            {accPreview.expression.active_entry_ids.join(", ") || "không có"}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               ) : (
                 <div className="inspector-stack">
                   {inspector.last_decision.length > 0 ? (
@@ -996,6 +1245,21 @@ export function Inspector({
                           ))}
                         </div>
                       )}
+                    </div>
+                  )}
+                  {inspector.last_acc?.enabled && (
+                    <div className="stage-metric-card">
+                      <div className="stage-metric-top">
+                        <strong>ACC (L8)</strong>
+                        <code>
+                          p{inspector.last_acc.profile_version ?? 1} · {inspector.last_acc.mode ?? "advanced"}
+                        </code>
+                      </div>
+                      <p className="helper">
+                        cog ~{inspector.last_acc.cognition_tokens_est ?? 0} tok · exp ~
+                        {inspector.last_acc.expression_tokens_est ?? 0} tok · mục:{" "}
+                        {(inspector.last_acc.active_entry_ids ?? []).join(", ") || "—"}
+                      </p>
                     </div>
                   )}
                 </div>

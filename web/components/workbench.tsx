@@ -7,6 +7,10 @@ import {
   api,
   errorCopy,
   parseGeneration,
+  type AccEntry,
+  type AccMode,
+  type AccPreview,
+  type AccPreset,
   type Generation,
   type InspectorData,
   type KnowledgeStatus,
@@ -63,6 +67,8 @@ export function Workbench() {
   const [session, setSession] = useState<Session | null>(null);
   const [worlds, setWorlds] = useState<WorldInfo[]>(DEFAULT_WORLDS);
   const [knowledgeStatus, setKnowledgeStatus] = useState<KnowledgeStatus | null>(null);
+  const [accPresets, setAccPresets] = useState<AccPreset[]>([]);
+  const [accPreview, setAccPreview] = useState<AccPreview | null>(null);
   const [sessionsList, setSessionsList] = useState<SessionSummary[]>([]);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [watch, setWatch] = useState<Watch | null>(null);
@@ -136,6 +142,12 @@ export function Workbench() {
       .knowledgeStatus(controller.signal)
       .then((status) => {
         if (!controller.signal.aborted) setKnowledgeStatus(status);
+      })
+      .catch(() => {});
+    void api
+      .accPresets(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res.presets.length) setAccPresets(res.presets);
       })
       .catch(() => {});
     void refreshSessionsList(controller.signal);
@@ -273,6 +285,7 @@ export function Workbench() {
     session?.version,
     session?.branch_id,
     session?.genre,
+    session?.acc?.profile_version,
     session?.last_generation?.id,
     inspectorScope,
   ]);
@@ -421,6 +434,33 @@ export function Workbench() {
       apply(fresh);
     });
   }
+  function saveAcc(next: { enabled: boolean; mode: AccMode; entries: AccEntry[] }) {
+    if (!session || writesLocked) return;
+    const current = session;
+    run("Đang lưu cấu hình ACC…", async () => {
+      const fresh = await api.updateAcc(current.id, {
+        enabled: next.enabled,
+        mode: next.mode,
+        entries: next.entries,
+        expected_branch_id: current.branch_id,
+        expected_state_version: current.version,
+      });
+      apply(fresh);
+      setAccPreview(null);
+    });
+  }
+  async function previewAcc(draftText?: string) {
+    if (!session) return;
+    try {
+      const result = await api.previewAcc(session.id, {
+        ...(draftText?.trim() ? { draft_text: draftText.trim() } : {}),
+        view_scope: inspectorScope,
+      });
+      setAccPreview(result);
+    } catch (error) {
+      setProblem(errorCopy(error));
+    }
+  }
   async function reconcile(id: string) {
     try {
       apply(await api.session(id));
@@ -538,7 +578,7 @@ export function Workbench() {
             <span>
               RP <strong>Workbench</strong>
             </span>
-            <span className="build-version">V0.4</span>
+            <span className="build-version">V0.5</span>
           </div>
           <span
             className={`tag connection ${mode === "offline" ? "danger" : mode ? "green" : "neutral"}`}
@@ -680,6 +720,10 @@ export function Workbench() {
             inspector={inspector}
             genres={knowledgeStatus?.genres ?? []}
             onChangeGenre={changeGenre}
+            accPresets={accPresets}
+            accPreview={accPreview}
+            onSaveAcc={saveAcc}
+            onPreviewAcc={previewAcc}
             inspectorScope={inspectorScope}
             onScopeChange={setInspectorScope}
             locked={writesLocked}
@@ -691,7 +735,7 @@ export function Workbench() {
           />
         </div>
         <footer className="workspace-footer">
-          <span>RP Engine / Workbench V0.4</span>
+          <span>RP Engine / Workbench V0.5</span>
           <span>Chỉ sử dụng trong môi trường riêng.</span>
         </footer>
       </main>

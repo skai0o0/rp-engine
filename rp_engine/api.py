@@ -10,7 +10,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .acc import (
+    cognition_acc_hash,
+    default_acc_config,
+    load_acc_presets,
+    normalize_acc_config,
+    preview_acc_context,
+)
 from .contracts import (
+    AccPreviewRequest,
+    AccUpdateRequest,
     GenreUpdateRequest,
     RetryRequest,
     SessionCreate,
@@ -81,7 +90,7 @@ def create_app(
         finally:
             await app.state.service.close()
 
-    app = FastAPI(title="RP Engine", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="RP Engine", version="0.5.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.middleware("http")
@@ -142,6 +151,10 @@ def create_app(
     @app.get(router + "/knowledge/status")
     async def read_knowledge_status():
         return get_knowledge_status()
+
+    @app.get(router + "/acc/presets")
+    async def read_acc_presets():
+        return {"presets": load_acc_presets()}
 
     @app.get(router + "/worlds")
     async def read_worlds():
@@ -254,6 +267,60 @@ def create_app(
             store.update_genre(
                 session_id, body.genre, body.expected_branch_id, body.expected_state_version
             )
+        )
+
+    @app.get(router + "/sessions/{session_id}/acc")
+    async def read_session_acc(session_id: str):
+        data = app.state.service.store.session(session_id)
+        return {
+            "acc": data["state"].get("acc") or default_acc_config(),
+            "acc_runtime": data["state"].get("acc_runtime") or {"counters": {}},
+            "branch_id": data["branch_id"],
+            "version": data["version"],
+        }
+
+    @app.post(router + "/sessions/{session_id}/acc")
+    async def update_session_acc(session_id: str, body: AccUpdateRequest):
+        store = app.state.service.store
+        current = store.snapshot_state(
+            session_id, body.expected_branch_id, body.expected_state_version
+        )
+        prev_ver = int((current.get("acc") or {}).get("profile_version", 0))
+        try:
+            normalized = normalize_acc_config(
+                {
+                    "enabled": body.enabled,
+                    "mode": body.mode,
+                    "entries": body.entries,
+                    **({"limits": body.limits} if body.limits is not None else {}),
+                },
+                previous_version=prev_ver,
+            )
+        except (ValueError, TypeError):
+            return error_response("invalid_acc_entry", 422)
+        cog_hash = cognition_acc_hash(normalized)
+        return public_session(
+            store.update_acc(
+                session_id,
+                normalized,
+                cog_hash,
+                body.expected_branch_id,
+                body.expected_state_version,
+            )
+        )
+
+    @app.post(router + "/sessions/{session_id}/acc/preview")
+    async def preview_session_acc(session_id: str, body: AccPreviewRequest):
+        data = app.state.service.store.session(session_id)
+        state = data["state"]
+        from .worlds import world_for_state
+
+        return preview_acc_context(
+            world_for_state(state),
+            state,
+            draft_text=body.draft_text,
+            view_scope=body.view_scope,
+            branch_id=data["branch_id"],
         )
 
     return app

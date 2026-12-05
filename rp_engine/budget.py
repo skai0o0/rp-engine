@@ -18,7 +18,7 @@ def apply_cognition_budget(
     *,
     max_reference_tokens: int = 1200,
 ) -> tuple[dict, dict]:
-    """Enforce L0-L4 and Level 7 reference budget without dropping L0 scene/options/evidence."""
+    """Enforce L0-L4, Level 7 & optional ACC budgets without dropping L0 scene/options/evidence."""
     trimmed = deepcopy(context)
     layers_trimmed = 0
 
@@ -35,6 +35,21 @@ def apply_cognition_budget(
             layers_trimmed += 1
 
     est = approx_tokens(trimmed)
+    actors = trimmed.get("actors") or []
+
+    if est > max_tokens:
+        acc_changed = False
+        while est > max_tokens and any(actor.get("acc_context") for actor in actors):
+            for actor in actors:
+                if actor.get("acc_context"):
+                    actor["acc_context"].pop()
+                    if not actor["acc_context"]:
+                        del actor["acc_context"]
+                    acc_changed = True
+            est = approx_tokens(trimmed)
+        if acc_changed:
+            layers_trimmed += 1
+
     if est > max_tokens and isinstance(ref, dict):
         ref_trimmed = False
         while est > max_tokens and ref.get("contrastive_pairs"):
@@ -48,7 +63,6 @@ def apply_cognition_budget(
         if ref_trimmed:
             layers_trimmed += 1
 
-    actors = trimmed.get("actors") or []
     for mem_cap, belief_cap, q_cap in ((3, 6, 4), (2, 3, 2), (1, 1, 1), (0, 0, 0)):
         if est <= max_tokens:
             break
@@ -71,22 +85,35 @@ def apply_cognition_budget(
             est = approx_tokens(trimmed)
 
     ref_est = approx_tokens(ref) if isinstance(ref, dict) else 0
+    acc_est = sum(approx_tokens(a["acc_context"]) for a in actors if a.get("acc_context"))
     return trimmed, {
         "cognition_tokens_est": est,
         "reference_tokens_est": ref_est,
+        "acc_cognition_tokens_est": acc_est,
         "trimmed_layers": layers_trimmed,
     }
 
 
 def apply_expression_budget(context: dict, max_tokens: int = 4000) -> tuple[dict, dict]:
-    """Enforce L0-L4 budget on Expression input without dropping required steps or pronouns."""
+    """Enforce L0-L4 & optional ACC budget on Expression without dropping required steps."""
     trimmed = deepcopy(context)
     est = approx_tokens(trimmed)
     layers_trimmed = 0
-    if est <= max_tokens:
-        return trimmed, {"expression_tokens_est": est, "trimmed_layers": 0}
-
     steps = trimmed.get("steps") or []
+
+    if est > max_tokens and any(step.get("acc_context") for step in steps):
+        acc_changed = False
+        while est > max_tokens and any(step.get("acc_context") for step in steps):
+            for step in steps:
+                if step.get("acc_context"):
+                    step["acc_context"].pop()
+                    if not step["acc_context"]:
+                        del step["acc_context"]
+                    acc_changed = True
+            est = approx_tokens(trimmed)
+        if acc_changed:
+            layers_trimmed += 1
+
     for dial_cap, mem_cap in ((2, 2), (1, 1), (0, 1), (0, 0)):
         if est <= max_tokens:
             break
@@ -102,7 +129,12 @@ def apply_expression_budget(context: dict, max_tokens: int = 4000) -> tuple[dict
             layers_trimmed += 1
             est = approx_tokens(trimmed)
 
-    return trimmed, {"expression_tokens_est": est, "trimmed_layers": layers_trimmed}
+    acc_est = sum(approx_tokens(st["acc_context"]) for st in steps if st.get("acc_context"))
+    return trimmed, {
+        "expression_tokens_est": est,
+        "acc_expression_tokens_est": acc_est,
+        "trimmed_layers": layers_trimmed,
+    }
 
 
 def compress_old_memories(

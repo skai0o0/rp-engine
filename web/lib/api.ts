@@ -67,6 +67,57 @@ export type LastKnowledge = {
   per_actor_reference_ids?: Record<string, string[]>;
   reference_tokens_est?: number;
 };
+export type AccMode = "automatic" | "advanced" | "expert";
+export type AccEntry = {
+  id: string;
+  version?: number;
+  enabled: boolean;
+  kind: "instruction" | "knowledge" | "example" | "style" | "scene_context" | "character_context";
+  language?: string;
+  content: string;
+  target_models: ("cognition" | "expression")[];
+  scope?: { world_ids?: string[]; branch_ids?: string[]; character_ids?: string[] };
+  access_policy?: "public" | "perception_or_known" | "narrator_only";
+  activation?: Record<string, unknown>;
+  placement?: { section: string; priority: number };
+  lifetime?: { sticky_turns?: number; cooldown_turns?: number; activation_delay?: number };
+  budget?: { max_tokens?: number };
+  conflict?: { group?: string | null; strategy?: string };
+  source?: string;
+};
+export type AccConfig = {
+  enabled: boolean;
+  mode: AccMode;
+  profile_version: number;
+  entries: AccEntry[];
+  limits?: Record<string, number>;
+};
+export type AccPreset = {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  mode: AccMode;
+  entries: AccEntry[];
+};
+export type AccPreview = {
+  enabled: boolean;
+  mode: string;
+  profile_version: number;
+  view_scope: "player" | "debug";
+  cognition: {
+    tokens_est: number;
+    active_entry_ids: string[];
+    context_hash: string;
+    trace: { activated: { id: string; actor_id: string; reason: string }[]; rejected: { id: string; actor_id: string; reason: string }[] };
+  };
+  expression: {
+    tokens_est: number;
+    active_entry_ids: string[];
+    context_hash: string;
+    trace: { activated: { id: string; actor_id: string; reason: string }[]; rejected: { id: string; actor_id: string; reason: string }[] };
+  };
+};
 export type SessionSummary = {
   id: string;
   scenario: string;
@@ -90,6 +141,7 @@ export type Session = {
   scenario: Scenario;
   world_id?: string;
   genre?: string;
+  acc?: { enabled: boolean; mode: AccMode; profile_version: number; entry_count: number };
   branch_id: string;
   version: number;
   scene: Scene;
@@ -140,6 +192,17 @@ export type InspectorDecision = {
 export type InspectorData = {
   world_id?: string;
   genre?: string;
+  acc?: AccConfig;
+  acc_runtime?: { counters?: Record<string, Record<string, number>> };
+  last_acc?: {
+    enabled?: boolean;
+    mode?: string;
+    profile_version?: number;
+    cognition_tokens_est?: number;
+    expression_tokens_est?: number;
+    active_entry_ids?: string[];
+    context_hash?: string;
+  };
   knowledge_status?: KnowledgeStatus;
   last_knowledge?: LastKnowledge;
   branch_id: string;
@@ -181,6 +244,8 @@ const safeErrors: Record<string, string> = {
   unknown_world: "Không tìm thấy thế giới hoặc kịch bản đã chọn.",
   unknown_scenario: "Kịch bản không khớp với thế giới đã chọn.",
   unknown_genre: "Thể loại đã chọn không hợp lệ.",
+  invalid_acc_entry: "Cấu hình ACC / Lorebook không hợp lệ hoặc chứa cú pháp không an toàn.",
+  acc_cognition_invalidated: "Cấu hình Cognition ACC đã thay đổi; cần dùng chế độ Toàn lượt (S0) để thử lại.",
   backend_unavailable: "Không kết nối được với RP Engine. Kiểm tra backend rồi thử lại.",
 };
 
@@ -346,6 +411,8 @@ export const api = {
     requestJson<{ status: "ok"; mode: Mode }>("health", { signal }),
   knowledgeStatus: (signal?: AbortSignal) =>
     requestJson<KnowledgeStatus>("knowledge/status", { signal }),
+  accPresets: (signal?: AbortSignal) =>
+    requestJson<{ presets: AccPreset[] }>("acc/presets", { signal }),
   worlds: (signal?: AbortSignal) => requestJson<{ worlds: WorldInfo[] }>("worlds", { signal }),
   sessions: (signal?: AbortSignal) =>
     requestJson<{ sessions: SessionSummary[] }>("sessions", { signal }),
@@ -372,6 +439,24 @@ export const api = {
     id: string,
     body: { genre: string; expected_branch_id: string; expected_state_version: number }
   ) => requestJson<Session>(`${sessionPath(id)}/genre`, { body }).then(parseSession),
+  getAcc: (id: string, signal?: AbortSignal) =>
+    requestJson<{ acc: AccConfig; acc_runtime: Record<string, unknown>; branch_id: string; version: number }>(
+      `${sessionPath(id)}/acc`,
+      { signal }
+    ),
+  updateAcc: (
+    id: string,
+    body: {
+      enabled: boolean;
+      mode: AccMode;
+      entries: AccEntry[];
+      limits?: Record<string, number>;
+      expected_branch_id: string;
+      expected_state_version: number;
+    }
+  ) => requestJson<Session>(`${sessionPath(id)}/acc`, { body }).then(parseSession),
+  previewAcc: (id: string, body: { draft_text?: string; view_scope?: "player" | "debug" }) =>
+    requestJson<AccPreview>(`${sessionPath(id)}/acc/preview`, { body }),
   generation: (id: string, gen: string, signal?: AbortSignal) =>
     requestJson(generationPath(id, gen), { signal }).then(parseGeneration),
   stream: (id: string, gen: string) => `/api/v1/${generationPath(id, gen)}/stream`,

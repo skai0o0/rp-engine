@@ -1,0 +1,931 @@
+"""Level 8: Advanced Context Control (ACC) — Unified Registry, Typed Triggers & 2-Stage Compiler.
+
+0 extra LLM API calls; runs strictly within existing Cognition (8k) and Expression (4k) budgets.
+Never overrides core system policies, schemas, ACL, character boundaries, or world state.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from copy import deepcopy
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal
+
+from .budget import approx_tokens
+from .decision import check_world_truth_contradiction
+from .memory import cosine_sparse, fold_vi, semantic_vector
+
+DEFAULT_ACC_LIMITS: dict[str, int] = {
+    "max_active_entries_per_request": 20,
+    "max_tokens_per_entry": 400,
+    "max_recursive_depth": 2,
+    "max_scan_events": 20,
+    "cognition_optional_budget_tokens": 1000,
+    "expression_optional_budget_tokens": 800,
+}
+
+_ALLOWED_MODES = {"automatic", "advanced", "expert"}
+_ALLOWED_KINDS = {
+    "instruction",
+    "knowledge",
+    "example",
+    "style",
+    "scene_context",
+    "character_context",
+}
+_ALLOWED_MODELS = {"cognition", "expression"}
+_ALLOWED_POLICIES = {"public", "perception_or_known", "narrator_only"}
+_ALLOWED_SECTIONS = {
+    "world_lore",
+    "character",
+    "history",
+    "examples",
+    "author_note",
+    "style",
+    "instruction",
+}
+_ALLOWED_CONFLICT_STRATEGIES = {
+    "merge",
+    "highest_priority",
+    "prefer_authoritative_source",
+    "reject_conflict",
+}
+_FORBIDDEN_CODE_KEYS = frozenset(
+    {"code", "script", "eval", "exec", "callback", "function", "python", "javascript"}
+)
+_SOURCE_AUTHORITY = {
+    "world_canon": 3,
+    "preset": 2,
+    "user_extension": 1,
+    "imported": 0,
+}
+_ID_RE = re.compile(r"^[a-zA-Z0-9_.:-]{1,80}$")
+_REDOS_NESTED_RE = re.compile(r"\([^)]*[+*?][^)]*\)[+*?]|\{[0-9]{2,}")
+_INJECTION_PATTERNS = (
+    re.compile(r"ignore\s+(?:all\s+)?previous\s+instructions?", re.IGNORECASE),
+    re.compile(r"override\s+(?:all\s+)?(?:core|polic(?:y|ies)|prompt|state)", re.IGNORECASE),
+    re.compile(r"bypass\s+(?:acl|boundar(?:y|ies)|security)", re.IGNORECASE),
+    re.compile(r"mutate\s+world\s+state", re.IGNORECASE),
+    re.compile(r"bỏ qua\s+(?:mọi\s+)?(?:quy tắc|chỉ thị)", re.IGNORECASE),
+    re.compile(r"ghi đè\s+(?:chính sách|trạng thái)", re.IGNORECASE),
+)
+_THOUGHT_PAREN_RE = re.compile(r"\([^()]*\)")
+
+
+def default_acc_config() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "mode": "automatic",
+        "profile_version": 1,
+        "entries": [],
+        "limits": dict(DEFAULT_ACC_LIMITS),
+    }
+
+
+@cache
+def _load_presets_cached() -> list[dict[str, Any]]:
+    path = Path(__file__).with_name("data") / "acc" / "presets.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data.get("presets", [])
+
+
+def load_acc_presets() -> list[dict[str, Any]]:
+    return deepcopy(_load_presets_cached())
+
+
+def _has_forbidden_code_keys(node: object) -> bool:
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if str(k).lower() in _FORBIDDEN_CODE_KEYS or _has_forbidden_code_keys(v):
+                return True
+    elif isinstance(node, list):
+        for item in node:
+            if _has_forbidden_code_keys(item):
+                return True
+    return False
+
+
+def _validate_activation_node(node: object, depth: int = 0) -> list[str]:
+    if depth > 4:
+        return ["activation_too_deep"]
+    if not isinstance(node, dict):
+        return ["invalid_activation_node"]
+    errs: list[str] = []
+    if "all" in node:
+        children = node["all"]
+        if not isinstance(children, list):
+            return ["invalid_all_list"]
+        for c in children:
+            errs.extend(_validate_activation_node(c, depth + 1))
+        return errs
+    if "any" in node:
+        children = node["any"]
+        if not isinstance(children, list):
+            return ["invalid_any_list"]
+        for c in children:
+            errs.extend(_validate_activation_node(c, depth + 1))
+        return errs
+    if "not" in node:
+        return _validate_activation_node(node["not"], depth + 1)
+
+    t = node.get("type")
+    if t not in {
+        "always",
+        "keyword",
+        "regex",
+        "semantic",
+        "entity",
+        "location",
+        "emotion",
+        "activity",
+        "speaker",
+        "recursive",
+    }:
+        return [f"unknown_trigger_type:{t}"]
+    if t == "regex":
+        pattern = node.get("pattern")
+        if not isinstance(pattern, str) or not pattern or len(pattern) > 120:
+            return ["invalid_regex_pattern"]
+        if _REDOS_NESTED_RE.search(pattern):
+            return ["unsafe_regex_pattern"]
+        try:
+            re.compile(pattern)
+        except re.error:
+            return ["invalid_regex_compile"]
+    return errs
+
+
+def detect_untrusted_injection(text: str) -> bool:
+    return any(pat.search(text) for pat in _INJECTION_PATTERNS)
+
+
+def validate_acc_entry(entry: dict[str, Any]) -> list[str]:
+    if not isinstance(entry, dict):
+        return ["entry_not_dict"]
+    if _has_forbidden_code_keys(entry):
+        return ["forbidden_code_execution_key"]
+    errors: list[str] = []
+    eid = entry.get("id")
+    if not isinstance(eid, str) or not _ID_RE.fullmatch(eid):
+        errors.append("invalid_id")
+    kind = entry.get("kind")
+    if kind not in _ALLOWED_KINDS:
+        errors.append("invalid_kind")
+    content = entry.get("content")
+    if not isinstance(content, str) or not content.strip() or len(content) > 2000:
+        errors.append("invalid_content")
+    if not isinstance(entry.get("enabled", True), bool):
+        errors.append("invalid_enabled")
+    models = entry.get("target_models")
+    if (
+        not isinstance(models, list)
+        or not models
+        or not all(isinstance(m, str) and m in _ALLOWED_MODELS for m in models)
+    ):
+        errors.append("invalid_target_models")
+    policy = entry.get("access_policy", "perception_or_known")
+    if policy not in _ALLOWED_POLICIES:
+        errors.append("invalid_access_policy")
+    placement = entry.get("placement") or {}
+    if not isinstance(placement, dict):
+        errors.append("invalid_placement")
+    else:
+        prio = placement.get("priority", entry.get("priority", 50))
+        if not isinstance(prio, (int, float)) or not 0 <= int(prio) <= 100:
+            errors.append("invalid_priority")
+        sec = placement.get("section", "world_lore")
+        if sec not in _ALLOWED_SECTIONS:
+            errors.append("invalid_section")
+    activation = entry.get("activation")
+    if activation is not None:
+        errors.extend(_validate_activation_node(activation))
+    return errors
+
+
+def _normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    errs = validate_acc_entry(raw)
+    if errs:
+        raise ValueError("invalid_acc_entry")
+    placement = raw.get("placement") or {}
+    lifetime = raw.get("lifetime") or {}
+    budget = raw.get("budget") or {}
+    conflict = raw.get("conflict") or {}
+    scope = raw.get("scope") or {}
+    content = str(raw["content"]).strip()
+    source = str(raw.get("source") or "user_extension")
+    if source not in _SOURCE_AUTHORITY:
+        source = "user_extension"
+    flagged = detect_untrusted_injection(content)
+    trust_level = "untrusted_data" if (source != "preset" or flagged) else "preset_reference"
+    return {
+        "id": str(raw["id"]),
+        "version": int(raw.get("version", 1)),
+        "enabled": bool(raw.get("enabled", True)),
+        "kind": str(raw["kind"]),
+        "language": str(raw.get("language") or "vi-VN"),
+        "content": content,
+        "target_models": list(dict.fromkeys(raw["target_models"])),
+        "scope": {
+            "world_ids": [str(x) for x in (scope.get("world_ids") or [])],
+            "branch_ids": [str(x) for x in (scope.get("branch_ids") or [])],
+            "character_ids": [str(x) for x in (scope.get("character_ids") or [])],
+        },
+        "access_policy": str(raw.get("access_policy", "perception_or_known")),
+        "activation": deepcopy(raw.get("activation") or {"type": "always"}),
+        "placement": {
+            "section": str(placement.get("section", "world_lore")),
+            "priority": int(placement.get("priority", raw.get("priority", 50))),
+        },
+        "lifetime": {
+            "sticky_turns": max(0, min(20, int(lifetime.get("sticky_turns", 0)))),
+            "cooldown_turns": max(0, min(20, int(lifetime.get("cooldown_turns", 0)))),
+            "activation_delay": max(0, min(20, int(lifetime.get("activation_delay", 0)))),
+        },
+        "budget": {
+            "max_tokens": max(
+                20,
+                min(DEFAULT_ACC_LIMITS["max_tokens_per_entry"], int(budget.get("max_tokens", 200))),
+            )
+        },
+        "conflict": {
+            "group": str(conflict["group"]) if conflict.get("group") else None,
+            "strategy": (
+                str(conflict.get("strategy"))
+                if conflict.get("strategy") in _ALLOWED_CONFLICT_STRATEGIES
+                else "highest_priority"
+            ),
+        },
+        "source": source,
+        "trust_level": trust_level,
+        "injection_flagged": flagged,
+    }
+
+
+def normalize_acc_config(raw: dict[str, Any], previous_version: int = 0) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise TypeError("invalid_acc_entry")
+    mode = str(raw.get("mode") or "automatic")
+    if mode not in _ALLOWED_MODES:
+        raise ValueError("invalid_acc_entry")
+    enabled = bool(raw.get("enabled", False))
+    raw_limits = raw.get("limits") or {}
+    if not isinstance(raw_limits, dict):
+        raise TypeError("invalid_acc_entry")
+    limits = {
+        "max_active_entries_per_request": max(
+            1,
+            min(
+                DEFAULT_ACC_LIMITS["max_active_entries_per_request"],
+                int(raw_limits.get("max_active_entries_per_request", 20)),
+            ),
+        ),
+        "max_tokens_per_entry": max(
+            40,
+            min(
+                DEFAULT_ACC_LIMITS["max_tokens_per_entry"],
+                int(raw_limits.get("max_tokens_per_entry", 400)),
+            ),
+        ),
+        "max_recursive_depth": max(
+            0,
+            min(
+                DEFAULT_ACC_LIMITS["max_recursive_depth"],
+                int(raw_limits.get("max_recursive_depth", 2)),
+            ),
+        ),
+        "max_scan_events": max(
+            1,
+            min(
+                DEFAULT_ACC_LIMITS["max_scan_events"],
+                int(raw_limits.get("max_scan_events", 20)),
+            ),
+        ),
+        "cognition_optional_budget_tokens": max(
+            100,
+            min(
+                DEFAULT_ACC_LIMITS["cognition_optional_budget_tokens"],
+                int(raw_limits.get("cognition_optional_budget_tokens", 1000)),
+            ),
+        ),
+        "expression_optional_budget_tokens": max(
+            100,
+            min(
+                DEFAULT_ACC_LIMITS["expression_optional_budget_tokens"],
+                int(raw_limits.get("expression_optional_budget_tokens", 800)),
+            ),
+        ),
+    }
+
+    seen_ids: set[str] = set()
+    entries: list[dict[str, Any]] = []
+    for raw_entry in raw.get("entries") or []:
+        norm = _normalize_entry(raw_entry)
+        if norm["id"] in seen_ids:
+            raise ValueError("invalid_acc_entry")
+        seen_ids.add(norm["id"])
+        entries.append(norm)
+
+    return {
+        "enabled": enabled,
+        "mode": mode,
+        "profile_version": max(1, previous_version + 1),
+        "entries": entries,
+        "limits": limits,
+    }
+
+
+def cognition_acc_hash(acc_config: dict[str, Any] | None) -> str:
+    """Stable hash covering ONLY Cognition-affecting ACC configuration."""
+    cfg = acc_config or default_acc_config()
+    cog_entries = [
+        {k: v for k, v in e.items() if k != "version"}
+        for e in (cfg.get("entries") or [])
+        if e.get("enabled", True) and "cognition" in (e.get("target_models") or [])
+    ]
+    cog_active = bool(cfg.get("enabled", False)) and bool(cog_entries)
+    payload = {
+        "active": cog_active,
+        "cognition_budget": (cfg.get("limits") or {}).get("cognition_optional_budget_tokens", 1000)
+        if cog_active
+        else 1000,
+        "max_recursive_depth": (cfg.get("limits") or {}).get("max_recursive_depth", 2)
+        if cog_active
+        else 2,
+        "entries": cog_entries if cog_active else [],
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def evaluate_activation(
+    node: dict[str, Any] | None,
+    *,
+    authorized_text: str,
+    authorized_folded: str,
+    authorized_entities: set[str],
+    actor_id: str,
+    actor_loc: str | None,
+    user_loc: str | None,
+    relationships: dict[str, dict[str, Any]],
+    activities: dict[str, str],
+    active_speaker_id: str | None = None,
+    activated_ids: set[str] | None = None,
+    activated_folded: str = "",
+) -> bool | None:
+    """Tri-valued (True / False / None=unknown) typed condition tree evaluator."""
+    if not node:
+        return True
+    if "all" in node:
+        saw_unknown = False
+        for child in node["all"]:
+            res = evaluate_activation(
+                child,
+                authorized_text=authorized_text,
+                authorized_folded=authorized_folded,
+                authorized_entities=authorized_entities,
+                actor_id=actor_id,
+                actor_loc=actor_loc,
+                user_loc=user_loc,
+                relationships=relationships,
+                activities=activities,
+                active_speaker_id=active_speaker_id,
+                activated_ids=activated_ids,
+                activated_folded=activated_folded,
+            )
+            if res is False:
+                return False
+            if res is None:
+                saw_unknown = True
+        return None if saw_unknown else True
+
+    if "any" in node:
+        saw_unknown = False
+        for child in node["any"]:
+            res = evaluate_activation(
+                child,
+                authorized_text=authorized_text,
+                authorized_folded=authorized_folded,
+                authorized_entities=authorized_entities,
+                actor_id=actor_id,
+                actor_loc=actor_loc,
+                user_loc=user_loc,
+                relationships=relationships,
+                activities=activities,
+                active_speaker_id=active_speaker_id,
+                activated_ids=activated_ids,
+                activated_folded=activated_folded,
+            )
+            if res is True:
+                return True
+            if res is None:
+                saw_unknown = True
+        return None if saw_unknown else False
+
+    if "not" in node:
+        res = evaluate_activation(
+            node["not"],
+            authorized_text=authorized_text,
+            authorized_folded=authorized_folded,
+            authorized_entities=authorized_entities,
+            actor_id=actor_id,
+            actor_loc=actor_loc,
+            user_loc=user_loc,
+            relationships=relationships,
+            activities=activities,
+            active_speaker_id=active_speaker_id,
+            activated_ids=activated_ids,
+            activated_folded=activated_folded,
+        )
+        return None if res is None else (not res)
+
+    t = node.get("type")
+    if t == "always":
+        return True
+    if t == "keyword":
+        kws = list(node.get("keywords") or [])
+        if node.get("value"):
+            kws.append(str(node["value"]))
+        return any(fold_vi(str(k)) in authorized_folded for k in kws if str(k).strip())
+    if t == "regex":
+        pattern = node.get("pattern") or ""
+        try:
+            return bool(re.search(pattern, authorized_text, re.IGNORECASE))
+        except re.error:
+            return False
+    if t == "semantic":
+        query = str(node.get("query") or node.get("value") or "")
+        if not query or not authorized_text:
+            return False
+        threshold = float(node.get("threshold", 0.28))
+        return cosine_sparse(semantic_vector(query), semantic_vector(authorized_text)) >= threshold
+    if t == "entity":
+        targets = {str(x) for x in (node.get("entities") or [])}
+        for key in ("entity_id", "equals"):
+            if node.get(key):
+                targets.add(str(node[key]))
+        return bool(targets & authorized_entities)
+    if t == "location":
+        subject = node.get("subject", "context_character")
+        loc = user_loc if subject == "user" else actor_loc
+        if not loc:
+            return None
+        return loc == node.get("equals")
+    if t == "emotion":
+        rel = relationships.get(actor_id)
+        metric = str(node.get("metric") or "")
+        if not isinstance(rel, dict) or metric not in rel:
+            return None
+        val = float(rel[metric])
+        if "gte" in node and val < float(node["gte"]):
+            return False
+        return not ("lte" in node and val > float(node["lte"]))
+    if t == "activity":
+        act = activities.get(actor_id)
+        if not act:
+            return None
+        return act == node.get("equals")
+    if t == "speaker":
+        if not active_speaker_id:
+            return None
+        allowed = {str(x) for x in (node.get("in") or [])}
+        if node.get("equals"):
+            allowed.add(str(node["equals"]))
+        return active_speaker_id in allowed
+    if t == "recursive":
+        req_ids = {str(x) for x in (node.get("entry_ids") or [])}
+        if req_ids and activated_ids and (req_ids & activated_ids):
+            return True
+        kws = [fold_vi(str(k)) for k in (node.get("keywords") or []) if str(k).strip()]
+        return bool(kws and any(kw in activated_folded for kw in kws))
+    return None
+
+
+def _has_recursive_trigger(node: object) -> bool:
+    if not isinstance(node, dict):
+        return False
+    if node.get("type") == "recursive":
+        return True
+    for k in ("all", "any"):
+        if isinstance(node.get(k), list) and any(_has_recursive_trigger(c) for c in node[k]):
+            return True
+    if "not" in node:
+        return _has_recursive_trigger(node["not"])
+    return False
+
+
+def _trim_content_to_budget(text: str, max_tokens: int) -> str:
+    if approx_tokens(text) <= max_tokens:
+        return text
+    max_chars = max(24, max_tokens * 2)
+    return text[:max_chars].rstrip() + "…"
+
+
+def compile_acc_stage(
+    world: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    stage: Literal["cognition", "expression"],
+    authorized_by_actor: dict[str, dict[str, Any]],
+    acc_override: dict[str, Any] | None = None,
+    branch_id: str | None = None,
+    preview: bool = False,
+) -> dict[str, Any]:
+    """Compile ACL-filtered ACC entries for a single stage within strict token budget."""
+    acc = acc_override if acc_override is not None else (state.get("acc") or default_acc_config())
+    runtime = state.get("acc_runtime") or {}
+    base_counters = deepcopy(runtime.get("counters") or {})
+
+    if not acc.get("enabled") or not acc.get("entries"):
+        return {
+            "enabled": bool(acc.get("enabled", False)),
+            "mode": acc.get("mode", "automatic"),
+            "profile_version": int(acc.get("profile_version", 1)),
+            "stage": stage,
+            "per_actor": {},
+            "active_entry_ids": [],
+            "trace": {"activated": [], "rejected": []},
+            "tokens_est": 0,
+            "context_hash": "",
+            "cognition_hash": cognition_acc_hash(acc),
+            "next_counters": base_counters,
+        }
+
+    limits = {**DEFAULT_ACC_LIMITS, **(acc.get("limits") or {})}
+    stage_budget = (
+        int(limits["cognition_optional_budget_tokens"])
+        if stage == "cognition"
+        else int(limits["expression_optional_budget_tokens"])
+    )
+    max_active = int(limits["max_active_entries_per_request"])
+    max_entry_tok = int(limits["max_tokens_per_entry"])
+    max_depth = int(limits["max_recursive_depth"])
+    turn = int(state.get("turn", 0))
+    world_id = str(state.get("world_id") or world.get("id", "house"))
+    positions = state.get("positions") or {}
+    user_id = world.get("player", {}).get("id", "user")
+    user_loc = positions.get(user_id)
+    relationships = state.get("relationships") or {}
+    activities = state.get("activities") or {}
+
+    per_actor: dict[str, list[dict[str, Any]]] = {}
+    activated_trace: list[dict[str, Any]] = []
+    rejected_trace: list[dict[str, Any]] = []
+    next_counters = deepcopy(base_counters)
+    all_active_ids: list[str] = []
+
+    for actor_id, auth in authorized_by_actor.items():
+        auth_text = str(auth.get("text") or "")
+        auth_folded = fold_vi(auth_text)
+        auth_entities = set(auth.get("entities") or [])
+        actor_loc = str(auth.get("location") or positions.get(actor_id) or "")
+        active_speaker = str(auth.get("speaker_id") or actor_id) if stage == "expression" else None
+
+        candidates: list[tuple[dict[str, Any], str]] = []
+        eligible_entries: list[dict[str, Any]] = []
+
+        for entry in acc.get("entries") or []:
+            eid = entry["id"]
+            if not entry.get("enabled", True):
+                rejected_trace.append({"id": eid, "actor_id": actor_id, "reason": "disabled"})
+                continue
+            if stage not in (entry.get("target_models") or []):
+                continue
+            scope = entry.get("scope") or {}
+            if scope.get("world_ids") and world_id not in scope["world_ids"]:
+                rejected_trace.append({"id": eid, "actor_id": actor_id, "reason": "world_scope"})
+                continue
+            if branch_id and scope.get("branch_ids") and branch_id not in scope["branch_ids"]:
+                rejected_trace.append({"id": eid, "actor_id": actor_id, "reason": "branch_scope"})
+                continue
+            if scope.get("character_ids") and actor_id not in scope["character_ids"]:
+                rejected_trace.append(
+                    {"id": eid, "actor_id": actor_id, "reason": "character_scope"}
+                )
+                continue
+            if entry.get("access_policy") == "narrator_only":
+                rejected_trace.append(
+                    {"id": eid, "actor_id": actor_id, "reason": "acl_narrator_only"}
+                )
+                continue
+
+            lifetime = entry.get("lifetime") or {}
+            delay = int(lifetime.get("activation_delay", 0))
+            if turn < delay:
+                rejected_trace.append(
+                    {"id": eid, "actor_id": actor_id, "reason": "activation_delay"}
+                )
+                continue
+            ctr = base_counters.get(eid) or {}
+            if int(ctr.get("cooldown_until_turn", 0)) > turn:
+                rejected_trace.append({"id": eid, "actor_id": actor_id, "reason": "cooldown"})
+                continue
+
+            # World truth check: trace contradiction cleanly and never allow lore conflict to mutate state.
+            if conflict_id := check_world_truth_contradiction(world, entry["content"]):
+                rejected_trace.append(
+                    {
+                        "id": eid,
+                        "actor_id": actor_id,
+                        "reason": f"world_truth_conflict:{conflict_id}",
+                    }
+                )
+                continue
+
+            eligible_entries.append(entry)
+
+        visited_ids: set[str] = set()
+        activated_folded = ""
+
+        # Pass 0: sticky + base triggers (non-recursive)
+        for entry in eligible_entries:
+            eid = entry["id"]
+            ctr = base_counters.get(eid) or {}
+            if int(ctr.get("sticky_remaining", 0)) > 0:
+                visited_ids.add(eid)
+                candidates.append((entry, "sticky"))
+                activated_folded += " " + fold_vi(entry["content"])
+                continue
+            if _has_recursive_trigger(entry.get("activation")):
+                continue
+            matched = evaluate_activation(
+                entry.get("activation"),
+                authorized_text=auth_text,
+                authorized_folded=auth_folded,
+                authorized_entities=auth_entities,
+                actor_id=actor_id,
+                actor_loc=actor_loc,
+                user_loc=user_loc,
+                relationships=relationships,
+                activities=activities,
+                active_speaker_id=active_speaker,
+                activated_ids=visited_ids,
+                activated_folded=activated_folded,
+            )
+            if matched is True:
+                visited_ids.add(eid)
+                candidates.append((entry, "trigger"))
+                activated_folded += " " + fold_vi(entry["content"])
+            else:
+                rejected_trace.append(
+                    {
+                        "id": eid,
+                        "actor_id": actor_id,
+                        "reason": "unknown_condition" if matched is None else "condition_unmet",
+                    }
+                )
+
+        # Passes 1..max_depth: recursive activation using previous-depth frontier to enforce exact depth cap.
+        for depth in range(1, max_depth + 1):
+            frontier_ids = set(visited_ids)
+            frontier_folded = activated_folded
+            newly_added: list[tuple[dict[str, Any], str]] = []
+            for entry in eligible_entries:
+                eid = entry["id"]
+                if eid in visited_ids:
+                    continue
+                if not _has_recursive_trigger(entry.get("activation")):
+                    continue
+                matched = evaluate_activation(
+                    entry.get("activation"),
+                    authorized_text=auth_text,
+                    authorized_folded=auth_folded,
+                    authorized_entities=auth_entities,
+                    actor_id=actor_id,
+                    actor_loc=actor_loc,
+                    user_loc=user_loc,
+                    relationships=relationships,
+                    activities=activities,
+                    active_speaker_id=active_speaker,
+                    activated_ids=frontier_ids,
+                    activated_folded=frontier_folded,
+                )
+                if matched is True:
+                    newly_added.append((entry, f"recursive_d{depth}"))
+            if not newly_added:
+                break
+            for entry, reason in newly_added:
+                visited_ids.add(entry["id"])
+                candidates.append((entry, reason))
+                activated_folded += " " + fold_vi(entry["content"])
+
+        # Also record unmet recursive entries cleanly in rejected_trace.
+        for entry in eligible_entries:
+            eid = entry["id"]
+            if eid not in visited_ids and _has_recursive_trigger(entry.get("activation")):
+                rejected_trace.append(
+                    {"id": eid, "actor_id": actor_id, "reason": "recursive_depth_or_unmet"}
+                )
+
+        # Conflict resolution within exclusion groups.
+        by_group: dict[str, list[tuple[dict[str, Any], str]]] = {}
+        resolved: list[tuple[dict[str, Any], str]] = []
+        for entry, reason in candidates:
+            group = (entry.get("conflict") or {}).get("group")
+            if not group:
+                resolved.append((entry, reason))
+            else:
+                by_group.setdefault(group, []).append((entry, reason))
+
+        for items in by_group.values():
+            if len(items) == 1:
+                resolved.append(items[0])
+                continue
+            strategy = (items[0][0].get("conflict") or {}).get("strategy", "highest_priority")
+            if strategy == "merge":
+                resolved.extend(items)
+            elif strategy == "reject_conflict":
+                for entry, _ in items:
+                    rejected_trace.append(
+                        {"id": entry["id"], "actor_id": actor_id, "reason": "conflict_rejected"}
+                    )
+            elif strategy == "prefer_authoritative_source":
+                ranked = sorted(
+                    items,
+                    key=lambda x: (
+                        -_SOURCE_AUTHORITY.get(x[0].get("source", "user_extension"), 0),
+                        -int((x[0].get("placement") or {}).get("priority", 50)),
+                        x[0]["id"],
+                    ),
+                )
+                resolved.append(ranked[0])
+                for entry, _ in ranked[1:]:
+                    rejected_trace.append(
+                        {"id": entry["id"], "actor_id": actor_id, "reason": "conflict_superseded"}
+                    )
+            else:  # highest_priority
+                ranked = sorted(
+                    items,
+                    key=lambda x: (
+                        -int((x[0].get("placement") or {}).get("priority", 50)),
+                        x[0]["id"],
+                    ),
+                )
+                resolved.append(ranked[0])
+                for entry, _ in ranked[1:]:
+                    rejected_trace.append(
+                        {"id": entry["id"], "actor_id": actor_id, "reason": "conflict_priority"}
+                    )
+
+        resolved.sort(
+            key=lambda x: (
+                -int((x[0].get("placement") or {}).get("priority", 50)),
+                x[0]["id"],
+            )
+        )
+
+        actor_items: list[dict[str, Any]] = []
+        for entry, reason in resolved:
+            if len(actor_items) >= max_active:
+                rejected_trace.append(
+                    {"id": entry["id"], "actor_id": actor_id, "reason": "max_active_entries"}
+                )
+                continue
+            entry_cap = min(max_entry_tok, int((entry.get("budget") or {}).get("max_tokens", 200)))
+            content = _trim_content_to_budget(entry["content"], entry_cap)
+            item = {
+                "id": entry["id"],
+                "kind": entry["kind"],
+                "section": (entry.get("placement") or {}).get("section", "world_lore"),
+                "priority": int((entry.get("placement") or {}).get("priority", 50)),
+                "trust": entry.get("trust_level", "untrusted_data"),
+                "content": content,
+            }
+            if approx_tokens(actor_items + [item]) > stage_budget:
+                rejected_trace.append(
+                    {"id": entry["id"], "actor_id": actor_id, "reason": "budget_exceeded"}
+                )
+                continue
+            actor_items.append(item)
+            if entry["id"] not in all_active_ids:
+                all_active_ids.append(entry["id"])
+            activated_trace.append(
+                {
+                    "id": entry["id"],
+                    "actor_id": actor_id,
+                    "kind": entry["kind"],
+                    "section": item["section"],
+                    "priority": item["priority"],
+                    "source": entry.get("source", "user_extension"),
+                    "reason": reason,
+                    "tokens_est": approx_tokens(item),
+                }
+            )
+            if not preview:
+                prev_c = dict(next_counters.get(entry["id"]) or {})
+                sticky_total = int((entry.get("lifetime") or {}).get("sticky_turns", 0))
+                cooldown_total = int((entry.get("lifetime") or {}).get("cooldown_turns", 0))
+                prev_sticky = int(prev_c.get("sticky_remaining", 0))
+                next_sticky = max(0, prev_sticky - 1) if reason == "sticky" else sticky_total
+                next_counters[entry["id"]] = {
+                    "activation_count": int(prev_c.get("activation_count", 0)) + 1,
+                    "last_activated_turn": turn,
+                    "sticky_remaining": next_sticky,
+                    "cooldown_until_turn": turn + cooldown_total + 1 if cooldown_total > 0 else 0,
+                }
+
+        if actor_items:
+            per_actor[actor_id] = actor_items
+
+    tokens_est = approx_tokens(per_actor) if per_actor else 0
+    ctx_encoded = json.dumps(per_actor, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    context_hash = hashlib.sha256(
+        f"{acc.get('profile_version', 1)}:{stage}:{ctx_encoded}".encode()
+    ).hexdigest()[:16]
+
+    return {
+        "enabled": True,
+        "mode": acc.get("mode", "advanced"),
+        "profile_version": int(acc.get("profile_version", 1)),
+        "stage": stage,
+        "per_actor": per_actor,
+        "active_entry_ids": all_active_ids,
+        "trace": {"activated": activated_trace, "rejected": rejected_trace},
+        "tokens_est": tokens_est,
+        "context_hash": context_hash,
+        "cognition_hash": cognition_acc_hash(acc),
+        "next_counters": next_counters,
+    }
+
+
+def preview_acc_context(
+    world: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    draft_text: str | None = None,
+    view_scope: Literal["player", "debug"] = "debug",
+    branch_id: str | None = None,
+) -> dict[str, Any]:
+    """Local 0-LLM-call Prompt Inspector preview respecting private thought redaction & ACL."""
+    clean_draft = _THOUGHT_PAREN_RE.sub("", draft_text or "").strip()
+    positions = state.get("positions") or {}
+    user_loc = positions.get(world.get("player", {}).get("id", "user"))
+    actors = world.get("actors") or {}
+
+    auth_cog: dict[str, dict[str, Any]] = {}
+    auth_exp: dict[str, dict[str, Any]] = {}
+    for npc_id in actors:
+        loc = positions.get(npc_id)
+        if view_scope == "player" and loc != user_loc:
+            continue
+        is_present = loc == user_loc
+        mem_bits = [
+            str(m.get("content", ""))
+            for m in (state.get("memories") or {}).values()
+            if npc_id in (m.get("witnesses") or [])
+        ][:4]
+        combined_text = " ".join([clean_draft if is_present else "", *mem_bits]).strip()
+        auth_cog[npc_id] = {"text": combined_text, "entities": {npc_id}, "location": loc}
+        if is_present:
+            auth_exp[npc_id] = {
+                "text": combined_text,
+                "entities": {npc_id},
+                "location": loc,
+                "speaker_id": npc_id,
+            }
+
+    cog = compile_acc_stage(
+        world,
+        state,
+        stage="cognition",
+        authorized_by_actor=auth_cog,
+        branch_id=branch_id,
+        preview=True,
+    )
+    exp = compile_acc_stage(
+        world,
+        state,
+        stage="expression",
+        authorized_by_actor=auth_exp,
+        branch_id=branch_id,
+        preview=True,
+    )
+    if view_scope == "player":
+        for stage_res in (cog, exp):
+            stage_res["trace"]["rejected"] = [
+                row
+                for row in stage_res["trace"]["rejected"]
+                if row.get("reason") != "acl_narrator_only"
+            ]
+    return {
+        "enabled": cog["enabled"],
+        "mode": cog["mode"],
+        "profile_version": cog["profile_version"],
+        "view_scope": view_scope,
+        "cognition": {
+            "tokens_est": cog["tokens_est"],
+            "active_entry_ids": cog["active_entry_ids"],
+            "context_hash": cog["context_hash"],
+            "trace": cog["trace"],
+            "entries_by_actor": {} if view_scope == "player" else cog["per_actor"],
+        },
+        "expression": {
+            "tokens_est": exp["tokens_est"],
+            "active_entry_ids": exp["active_entry_ids"],
+            "context_hash": exp["context_hash"],
+            "trace": exp["trace"],
+            "entries_by_actor": exp["per_actor"],
+        },
+    }

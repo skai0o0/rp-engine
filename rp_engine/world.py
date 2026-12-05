@@ -10,6 +10,7 @@ from copy import deepcopy
 from itertools import pairwise
 from unicodedata import normalize
 
+from .acc import compile_acc_stage, default_acc_config
 from .decision import (
     arbitrate_speakers,
     check_world_truth_contradiction,
@@ -69,6 +70,8 @@ def initial_state(
         "world_id": resolved_world_id,
         "scenario": scenario,
         "genre": genre or str(world.get("default_genre") or "slice_of_life"),
+        "acc": default_acc_config(),
+        "acc_runtime": {"counters": {}},
         "turn": 0,
         "clock_seconds": world["clock_seconds"],
         "positions": dict(world["positions"]),
@@ -640,6 +643,7 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
     memory_ids = {actor["npc_id"]: [m["id"] for m in actor["memories"]] for actor in actors}
     context: dict = {"events": events, "actors": actors}
     knowledge_meta: dict = {}
+    acc_cog_meta: dict = {}
     if actors:
         scoped_evidence = {actor["npc_id"]: actor["evidence"] for actor in actors}
         routed = route_cognitive_knowledge(
@@ -664,12 +668,53 @@ def project_turn(state: dict, segments: list[dict]) -> tuple[dict, dict]:
             "appraisals": routed["per_actor_appraisals"],
             "reference_tokens_est": routed["tokens_est"],
         }
+        if (next_state.get("acc") or {}).get("enabled"):
+            auth_by_actor: dict[str, dict] = {}
+            for actor in actors:
+                npc_id = actor["npc_id"]
+                text_bits = [
+                    str(ev.get("text", "")) for ev in actor.get("evidence", []) if ev.get("text")
+                ]
+                text_bits.extend(
+                    str(m.get("content", "")) for m in actor.get("memories", []) if m.get("content")
+                )
+                entities = (
+                    {npc_id}
+                    | {str(f.get("id", "")) for f in actor.get("facts", [])}
+                    | {str(b.get("id", "")) for b in actor.get("beliefs", [])}
+                )
+                auth_by_actor[npc_id] = {
+                    "text": " ".join(text_bits),
+                    "entities": entities,
+                    "location": next_state["positions"].get(npc_id, ""),
+                }
+            compiled_cog = compile_acc_stage(
+                world, next_state, stage="cognition", authorized_by_actor=auth_by_actor
+            )
+            for actor in actors:
+                if acc_items := compiled_cog["per_actor"].get(actor["npc_id"]):
+                    actor["acc_context"] = acc_items
+            acc_cog_meta = {
+                k: compiled_cog[k]
+                for k in (
+                    "enabled",
+                    "mode",
+                    "profile_version",
+                    "active_entry_ids",
+                    "trace",
+                    "tokens_est",
+                    "context_hash",
+                    "cognition_hash",
+                    "next_counters",
+                )
+            }
     next_state["_turn"] = {
         "options": options,
         "transcript": transcript,
         "user_entries": user_entries,
         "memory_ids": memory_ids,
         "knowledge": knowledge_meta,
+        "acc_cognition": acc_cog_meta,
     }
     return next_state, context
 
@@ -1049,4 +1094,5 @@ def plan_turn(projected: dict, context: dict, proposal: dict) -> tuple[dict, dic
         "trace": decision_trace,
         "user_entries": deepcopy(turn.get("user_entries", [])),
         "knowledge": turn_knowledge,
+        "acc_cognition": deepcopy(turn.get("acc_cognition") or {}),
     }

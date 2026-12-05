@@ -1,0 +1,183 @@
+{
+  "presets": [
+    {
+      "id": "automatic_default",
+      "name": "Mặc định tự động (ACC Tắt)",
+      "description": "Động cơ tự quản lý toàn bộ ngữ cảnh như chuẩn V0.4, không chèn thêm prompt hay lorebook.",
+      "enabled": false,
+      "mode": "automatic",
+      "entries": []
+    },
+    {
+      "id": "vietnamese_literary_style",
+      "name": "Văn phong đời thường tinh tế (Expression)",
+      "description": "Gợi ý nhịp điệu đối thoại tiếng Việt tự nhiên, tiết chế dấu câu và giữ đúng khoảng cách tâm lý.",
+      "enabled": true,
+      "mode": "advanced",
+      "entries": [
+        {
+          "id": "style_vi_pacing",
+          "version": 1,
+          "enabled": true,
+          "kind": "style",
+          "language": "vi-VN",
+          "content": "Giữ lời thoại tự nhiên theo khẩu ngữ Việt Nam hiện đại, câu ngắn gọn, tránh kịch hóa quá mức và không giải thích cảm xúc thay cho hành động.",
+          "target_models": ["expression"],
+          "scope": {"world_ids": [], "character_ids": []},
+          "access_policy": "public",
+          "activation": {"type": "always"},
+          "placement": {"section": "style", "priority": 80},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "expression_style", "strategy": "highest_priority"},
+          "source": "preset"
+        },
+        {
+          "id": "author_note_subtext",
+          "version": 1,
+          "enabled": true,
+          "kind": "instruction",
+          "language": "vi-VN",
+          "content": "Author Note: Ưu tiên giữ khoảng lặng tự nhiên khi nhân vật còn dè chừng; không tự ý làm dịu mâu thuẫn trái với mức độ cảm xúc trong kế hoạch.",
+          "target_models": ["expression"],
+          "scope": {"world_ids": [], "character_ids": []},
+          "access_policy": "public",
+          "activation": {"type": "always"},
+          "placement": {"section": "author_note", "priority": 75},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "author_note", "strategy": "highest_priority"},
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "house_lore_pack",
+      "name": "Ngôi nhà chung — Lorebook",
+      "description": "Nạp mô tả không gian bếp/phòng khách và bối cảnh sinh nhật theo vị trí và từ khóa được chứng kiến.",
+      "enabled": true,
+      "mode": "advanced",
+      "entries": [
+        {
+          "id": "kitchen_evening_001",
+          "version": 1,
+          "enabled": true,
+          "kind": "knowledge",
+          "language": "vi-VN",
+          "content": "Nhà bếp có cửa sổ hướng ra sân sau, ánh đèn vàng ấm và mùi trà thảo mộc đang nấu dở trên bếp.",
+          "target_models": ["cognition", "expression"],
+          "scope": {"world_ids": ["house"], "character_ids": []},
+          "access_policy": "perception_or_known",
+          "activation": {
+            "all": [{"type": "location", "subject": "context_character", "equals": "kitchen"}]
+          },
+          "placement": {"section": "world_lore", "priority": 70},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "room_atmosphere", "strategy": "prefer_authoritative_source"},
+          "source": "preset"
+        },
+        {
+          "id": "living_room_warmth",
+          "version": 1,
+          "enabled": true,
+          "kind": "scene_context",
+          "language": "vi-VN",
+          "content": "Phòng khách yên ắng vào buổi tối, trên bàn trà còn vài tờ ghi chú sinh nhật đặt cạnh tách nước nguội.",
+          "target_models": ["expression"],
+          "scope": {"world_ids": ["house"], "character_ids": []},
+          "access_policy": "perception_or_known",
+          "activation": {
+            "all": [{"type": "location", "subject": "context_character", "equals": "living_room"}]
+          },
+          "placement": {"section": "world_lore", "priority": 65},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "room_atmosphere", "strategy": "highest_priority"},
+          "source": "preset"
+        },
+        {
+          "id": "bella_birthday_note",
+          "version": 1,
+          "enabled": true,
+          "kind": "character_context",
+          "language": "vi-VN",
+          "content": "Với những người đã chứng kiến chuyện sinh nhật hôm qua, chiếc bánh nhỏ chưa cắt vẫn là chi tiết nhạy cảm.",
+          "target_models": ["cognition", "expression"],
+          "scope": {"world_ids": ["house"], "character_ids": []},
+          "access_policy": "perception_or_known",
+          "activation": {"type": "keyword", "keywords": ["sinh nhật", "hôm qua", "lời hứa"]},
+          "placement": {"section": "character", "priority": 68},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "birthday_lore", "strategy": "merge"},
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "cafe_rain_lore_pack",
+      "name": "Quán cà phê chiều mưa — Lorebook",
+      "description": "Không khí quán cà phê khi trời mưa ngoài khung cửa và mùi rang xay quanh quầy pha chế.",
+      "enabled": true,
+      "mode": "advanced",
+      "entries": [
+        {
+          "id": "counter_espresso_aroma",
+          "version": 1,
+          "enabled": true,
+          "kind": "scene_context",
+          "language": "vi-VN",
+          "content": "Quầy pha chế thoang thoảng mùi cà phê rang mới và tiếng máy đánh sữa đều đều át nhẹ tiếng mưa.",
+          "target_models": ["cognition", "expression"],
+          "scope": {"world_ids": ["cafe_rain"], "character_ids": []},
+          "access_policy": "perception_or_known",
+          "activation": {
+            "all": [{"type": "location", "subject": "context_character", "equals": "counter"}]
+          },
+          "placement": {"section": "world_lore", "priority": 70},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "cafe_atmosphere", "strategy": "highest_priority"},
+          "source": "preset"
+        },
+        {
+          "id": "window_rain_mood",
+          "version": 1,
+          "enabled": true,
+          "kind": "scene_context",
+          "language": "vi-VN",
+          "content": "Bàn cạnh cửa sổ lấm tấm hơi nước, ánh đèn vàng phản chiếu giọt mưa chạy dài trên mặt kính.",
+          "target_models": ["expression"],
+          "scope": {"world_ids": ["cafe_rain"], "character_ids": []},
+          "access_policy": "perception_or_known",
+          "activation": {
+            "all": [{"type": "location", "subject": "context_character", "equals": "window_table"}]
+          },
+          "placement": {"section": "world_lore", "priority": 68},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "cafe_atmosphere", "strategy": "highest_priority"},
+          "source": "preset"
+        },
+        {
+          "id": "storage_backroom_lore",
+          "version": 1,
+          "enabled": true,
+          "kind": "knowledge",
+          "language": "vi-VN",
+          "content": "Kho sau xếp gọn các bao hạt rang dự trữ và tập hợp đồng thuê quán mới gia hạn.",
+          "target_models": ["cognition", "expression"],
+          "scope": {"world_ids": ["cafe_rain"], "character_ids": []},
+          "access_policy": "perception_or_known",
+          "activation": {"type": "keyword", "keywords": ["kho", "chìa khóa", "hợp đồng"]},
+          "placement": {"section": "world_lore", "priority": 66},
+          "lifetime": {"sticky_turns": 0, "cooldown_turns": 0},
+          "budget": {"max_tokens": 120},
+          "conflict": {"group": "cafe_storage", "strategy": "prefer_authoritative_source"},
+          "source": "preset"
+        }
+      ]
+    }
+  ]
+}

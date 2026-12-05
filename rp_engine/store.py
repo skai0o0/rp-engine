@@ -77,6 +77,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_running_generation_per_session
 CREATE INDEX IF NOT EXISTS terminal_generation_by_branch
     ON generations(session_id, COALESCE(result_branch_id, expected_branch_id), sequence DESC)
     WHERE status IN ('committed', 'failed');
+CREATE TABLE IF NOT EXISTS acc_branch_states (
+    branch_id TEXT PRIMARY KEY REFERENCES branches(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    profile_version INTEGER NOT NULL DEFAULT 1,
+    cognition_hash TEXT NOT NULL DEFAULT '',
+    runtime_state TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 _PROGRESS_STAGES = {"queued", "cognition", "decision", "expression", "validation"}
@@ -311,6 +318,17 @@ class Store:
                 "INSERT INTO snapshots VALUES (?, 0, ?, ?)",
                 (branch_id, state_json, messages_json),
             )
+            acc_cfg = state.get("acc") or {}
+            db.execute(
+                "INSERT INTO acc_branch_states VALUES (?, ?, ?, ?, ?)",
+                (
+                    branch_id,
+                    session_id,
+                    int(acc_cfg.get("profile_version", 1)),
+                    "",
+                    _json(state.get("acc_runtime") or {}),
+                ),
+            )
             return self._session_view(db, session_id)
 
     def list_sessions(self) -> list[dict]:
@@ -345,6 +363,7 @@ class Store:
             self._head(db, session_id)
             self._require_idle(db, session_id)
             db.execute("PRAGMA defer_foreign_keys = ON")
+            db.execute("DELETE FROM acc_branch_states WHERE session_id = ?", (session_id,))
             db.execute("DELETE FROM generations WHERE session_id = ?", (session_id,))
             db.execute(
                 "DELETE FROM snapshots WHERE branch_id IN (SELECT id FROM branches WHERE session_id = ?)",
@@ -573,6 +592,28 @@ class Store:
                 db.execute(
                     "UPDATE sessions SET active_branch_id = ? WHERE id = ?", (branch_id, session_id)
                 )
+            acc_cfg = state.get("acc") or {}
+            cog_hash = ""
+            if attempt["plan"]:
+                try:
+                    cog_hash = str(json.loads(attempt["plan"]).get("acc_cognition_hash") or "")
+                except Exception:  # noqa: BLE001
+                    cog_hash = ""
+            db.execute(
+                """INSERT INTO acc_branch_states (branch_id, session_id, profile_version, cognition_hash, runtime_state)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(branch_id) DO UPDATE SET
+                     profile_version = excluded.profile_version,
+                     cognition_hash = excluded.cognition_hash,
+                     runtime_state = excluded.runtime_state""",
+                (
+                    branch_id,
+                    session_id,
+                    int(acc_cfg.get("profile_version", 1)),
+                    cog_hash,
+                    _json(state.get("acc_runtime") or {}),
+                ),
+            )
             db.execute(
                 """UPDATE generations SET status = 'committed', stage = 'committed',
                        result_branch_id = ?, result_version = ? WHERE id = ?""",
@@ -625,6 +666,56 @@ class Store:
                 (_json(state), expected_branch_id, expected_version),
             )
             return self._session_view(db, session_id)
+
+    def update_acc(
+        self,
+        session_id: str,
+        acc_config: dict,
+        cog_hash: str,
+        expected_branch_id: str,
+        expected_version: int,
+    ) -> dict:
+        """Update branch-scoped ACC configuration without mutating facts or turn history."""
+        with self._transaction(write=True) as db:
+            self._check_head(self._head(db, session_id), expected_branch_id, expected_version)
+            self._require_idle(db, session_id)
+            snap = self._snapshot(db, expected_branch_id, expected_version)
+            state = json.loads(snap["state"])
+            state["acc"] = acc_config
+            db.execute(
+                "UPDATE snapshots SET state = ? WHERE branch_id = ? AND version = ?",
+                (_json(state), expected_branch_id, expected_version),
+            )
+            db.execute(
+                """INSERT INTO acc_branch_states (branch_id, session_id, profile_version, cognition_hash, runtime_state)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(branch_id) DO UPDATE SET
+                     profile_version = excluded.profile_version,
+                     cognition_hash = excluded.cognition_hash""",
+                (
+                    expected_branch_id,
+                    session_id,
+                    int(acc_config.get("profile_version", 1)),
+                    cog_hash,
+                    _json(state.get("acc_runtime") or {}),
+                ),
+            )
+            return self._session_view(db, session_id)
+
+    def acc_branch_state(self, session_id: str, branch_id: str) -> dict | None:
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT * FROM acc_branch_states WHERE session_id = ? AND branch_id = ?",
+                (session_id, branch_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "branch_id": row["branch_id"],
+                "profile_version": row["profile_version"],
+                "cognition_hash": row["cognition_hash"],
+                "runtime_state": json.loads(row["runtime_state"]),
+            }
 
     def recover(self) -> None:
         """Call once on startup, before accepting requests or scheduling work."""
