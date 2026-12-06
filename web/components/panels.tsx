@@ -626,6 +626,8 @@ export function Inspector({
   const [newEntrySticky, setNewEntrySticky] = useState(0);
   const [newEntryCooldown, setNewEntryCooldown] = useState(0);
   const [newEntryContent, setNewEntryContent] = useState("");
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [changedEntryTrigger, setChangedEntryTrigger] = useState(false);
   const [accCogLimit, setAccCogLimit] = useState(1000);
   const [accExpLimit, setAccExpLimit] = useState(800);
   const [previewDraft, setPreviewDraft] = useState("");
@@ -1096,19 +1098,24 @@ export function Inspector({
                     "acc",
                   ];
                   const idx = order.indexOf(tab);
-                  if (e.key === "ArrowRight") {
-                    e.preventDefault();
-                    setTab(order[(idx + 1) % order.length]);
-                  } else if (e.key === "ArrowLeft") {
-                    e.preventDefault();
-                    setTab(order[(idx - 1 + order.length) % order.length]);
-                  }
+                  const indices: Record<string, number> = {
+                    ArrowRight: (idx + 1) % order.length,
+                    ArrowLeft: (idx - 1 + order.length) % order.length,
+                    Home: 0,
+                    End: order.length - 1,
+                  };
+                  const index = indices[e.key];
+                  if (index === undefined) return;
+                  e.preventDefault();
+                  setTab(order[index]);
+                  e.currentTarget.querySelector<HTMLElement>(`#inspector-tab-${order[index]}`)?.focus();
                 }}
               >
                 <button
                   id="inspector-tab-characters"
                   type="button"
                   role="tab"
+                  tabIndex={tab === "characters" ? 0 : -1}
                   aria-controls={tab === "characters" ? "inspector-panel-characters" : undefined}
                   aria-selected={tab === "characters"}
                   className={`tab-pill${tab === "characters" ? " active" : ""}`}
@@ -1120,6 +1127,7 @@ export function Inspector({
                   id="inspector-tab-decision"
                   type="button"
                   role="tab"
+                  tabIndex={tab === "decision" ? 0 : -1}
                   aria-controls={tab === "decision" ? "inspector-panel-decision" : undefined}
                   aria-selected={tab === "decision"}
                   className={`tab-pill${tab === "decision" ? " active" : ""}`}
@@ -1131,6 +1139,7 @@ export function Inspector({
                   id="inspector-tab-acc"
                   type="button"
                   role="tab"
+                  tabIndex={tab === "acc" ? 0 : -1}
                   aria-controls={tab === "acc" ? "inspector-panel-acc" : undefined}
                   aria-selected={tab === "acc"}
                   className={`tab-pill${tab === "acc" ? " active" : ""}`}
@@ -1370,7 +1379,12 @@ export function Inspector({
                           aria-label="Loại mục ACC"
                           value={newEntryKind}
                           disabled={locked}
-                          onChange={(event) => setNewEntryKind(event.target.value as AccEntry["kind"])}
+                          onChange={(event) => {
+                            const kind = event.target.value as AccEntry["kind"];
+                            setNewEntryKind(kind);
+                            if (kind === "instruction") setNewEntrySection("author_note");
+                            if (kind === "knowledge") setNewEntrySection("world_lore");
+                          }}
                         >
                           <option value="knowledge">Lorebook</option>
                           <option value="instruction">Author Note</option>
@@ -1385,7 +1399,8 @@ export function Inspector({
                           aria-label="Kiểu kích hoạt"
                           value={newEntryTriggerType}
                           disabled={locked}
-                          onChange={(event) =>
+                          onChange={(event) => {
+                            setChangedEntryTrigger(true);
                             setNewEntryTriggerType(
                               event.target.value as
                                 | "keyword"
@@ -1393,8 +1408,8 @@ export function Inspector({
                                 | "regex"
                                 | "location"
                                 | "entity"
-                            )
-                          }
+                            );
+                          }}
                         >
                           <option value="keyword">Từ khóa</option>
                           <option value="always">Luôn bật</option>
@@ -1431,7 +1446,10 @@ export function Inspector({
                           }
                           value={newEntryKeyword}
                           disabled={locked}
-                          onChange={(event) => setNewEntryKeyword(event.target.value)}
+                          onChange={(event) => {
+                            setChangedEntryTrigger(true);
+                            setNewEntryKeyword(event.target.value);
+                          }}
                         />
                       )}
                       <div className="session-actions">
@@ -1536,6 +1554,9 @@ export function Inspector({
                           className="button secondary"
                           disabled={locked || !newEntryId.trim() || !newEntryContent.trim()}
                           onClick={() => {
+                            const previous = accEntries.find(
+                              (entry) => entry.id === editingEntryId && entry.id === newEntryId.trim()
+                            );
                             const val = newEntryKeyword.trim();
                             const targets: ("cognition" | "expression")[] = [
                               ...(newEntryTargetCog ? ["cognition" as const] : []),
@@ -1552,17 +1573,19 @@ export function Inspector({
                                       ? { type: "entity", entity_ids: [val] }
                                       : { type: "keyword", keywords: [val] };
                             const entry: AccEntry = {
+                              ...previous,
                               id: newEntryId.trim(),
-                              enabled: true,
+                              enabled: previous?.enabled ?? true,
                               kind: newEntryKind,
                               content: newEntryContent.trim(),
                               target_models: targets.length ? targets : ["cognition"],
-                              access_policy: "perception_or_known",
-                              activation,
-                              placement: { section: newEntrySection, priority: newEntryPriority },
-                              ...(accMode === "expert" && (newEntrySticky > 0 || newEntryCooldown > 0)
+                              access_policy: previous?.access_policy ?? "perception_or_known",
+                              activation: previous && !changedEntryTrigger ? previous.activation : activation,
+                              placement: { ...previous?.placement, section: newEntrySection, priority: newEntryPriority },
+                              ...(accMode === "expert"
                                 ? {
                                     lifetime: {
+                                      ...previous?.lifetime,
                                       sticky_turns: newEntrySticky,
                                       cooldown_turns: newEntryCooldown,
                                     },
@@ -1576,9 +1599,13 @@ export function Inspector({
                             setNewEntryId("");
                             setNewEntryKeyword("");
                             setNewEntryContent("");
+                            setNewEntrySticky(0);
+                            setNewEntryCooldown(0);
+                            setEditingEntryId(null);
+                            setChangedEntryTrigger(false);
                           }}
                         >
-                          Thêm mục ACC
+                          {editingEntryId ? "Cập nhật mục ACC" : "Thêm mục ACC"}
                         </button>
                         <button
                           type="button"
@@ -1636,6 +1663,8 @@ export function Inspector({
                                   className="text-button"
                                   disabled={locked}
                                   onClick={() => {
+                                    setEditingEntryId(entry.id);
+                                    setChangedEntryTrigger(false);
                                     setNewEntryId(entry.id);
                                     setNewEntryKind(entry.kind);
                                     setNewEntryContent(entry.content);
@@ -1643,6 +1672,8 @@ export function Inspector({
                                     setNewEntryPriority(entry.placement?.priority ?? 70);
                                     setNewEntryTargetCog(entry.target_models.includes("cognition"));
                                     setNewEntryTargetExp(entry.target_models.includes("expression"));
+                                    setNewEntrySticky(entry.lifetime?.sticky_turns ?? 0);
+                                    setNewEntryCooldown(entry.lifetime?.cooldown_turns ?? 0);
                                     const act = entry.activation ?? {};
                                     if (act.type === "regex" && typeof act.pattern === "string") {
                                       setNewEntryTriggerType("regex");
@@ -1650,6 +1681,12 @@ export function Inspector({
                                     } else if (Array.isArray(act.keywords) && act.keywords[0]) {
                                       setNewEntryTriggerType("keyword");
                                       setNewEntryKeyword(String(act.keywords[0]));
+                                    } else if (act.type === "location" && Array.isArray(act.location_ids)) {
+                                      setNewEntryTriggerType("location");
+                                      setNewEntryKeyword(String(act.location_ids[0] ?? ""));
+                                    } else if (act.type === "entity" && Array.isArray(act.entity_ids)) {
+                                      setNewEntryTriggerType("entity");
+                                      setNewEntryKeyword(String(act.entity_ids[0] ?? ""));
                                     } else {
                                       setNewEntryTriggerType("always");
                                       setNewEntryKeyword("");
@@ -1756,6 +1793,9 @@ export function Inspector({
                           {item.speaker_score.toFixed(2)} ·{" "}
                           {item.is_preset ? "Kịch bản" : "Tự do"}
                         </p>
+                        {!!item.evidence_ids?.length && (
+                          <p className="helper">Bằng chứng <code>{item.evidence_ids.join(", ")}</code></p>
+                        )}
                         {item.memory_ids.length > 0 && (
                           <p className="helper">
                             Ký ức truy xuất: <code>{item.memory_ids.join(", ")}</code>
@@ -1779,6 +1819,28 @@ export function Inspector({
                   ) : (
                     <p className="helper">Chưa có dấu vết quyết định ở lượt gần nhất.</p>
                   )}
+                  {inspector.last_metrics.lifecycle?.stages.length ? (
+                    <div className="stage-metric-card">
+                      <strong>Dấu vết vòng đời lượt</strong>
+                      <ol className="mini-list trace-stage-list">
+                        {inspector.last_metrics.lifecycle.stages.map((stage, index) => (
+                          <li key={`${stage}:${index}`}><code>{stage}</code></li>
+                        ))}
+                      </ol>
+                      <details>
+                        <summary>Móc xử lý và kết quả hành động</summary>
+                        <ul className="mini-list">
+                          {inspector.last_metrics.lifecycle.hooks.map((hook, index) => (
+                            <li key={`${hook.name}:${index}`}>
+                              <code>{hook.name}</code> · {hook.stage}
+                              {hook.action_id && ` · ${hook.action_id} ${hook.kind ?? ""}`}
+                              {hook.outcome && ` · ${hook.outcome}`}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    </div>
+                  ) : null}
                   {inspector.last_metrics.cognition && (
                     <StageMetricsRow label="Cognition" data={inspector.last_metrics.cognition} />
                   )}
@@ -1808,7 +1870,7 @@ export function Inspector({
                           v
                           {inspector.last_knowledge?.knowledge_version ??
                             inspector.knowledge_status?.knowledge_version ??
-                            "0.4.0"}{" "}
+                            "—"}{" "}
                           ·{" "}
                           {inspector.last_knowledge?.policy_version ??
                             inspector.knowledge_status?.policy_version ??

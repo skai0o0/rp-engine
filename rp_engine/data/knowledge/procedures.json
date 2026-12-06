@@ -122,6 +122,8 @@
     "title": "Kiểm chứng tin đồn với nguồn tin trực tiếp",
     "summary": "Giữ nguyên trạng thái unverified cho lời đồn cho tới khi đối chiếu với nhân chứng đáng tin hoặc sự thật thế giới.",
     "triggers": ["nghe đồn", "đóng cửa", "dẹp tiệm", "nghe nói", "thật không", "tin đồn"],
+    "retrieval_terms_en": ["rumour about the shop closing", "verify a circulating rumor", "did you hear who started the rumour", "unconfirmed hearsay"],
+    "retrieval_filters": {"event_kinds": ["say"]},
     "event_kinds": ["say"],
     "questions": ["Ai là người phát ngôn gốc trong chuỗi truyền tin?"],
     "interpretations": [

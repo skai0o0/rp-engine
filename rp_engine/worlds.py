@@ -7,10 +7,16 @@ import os
 import re
 from copy import deepcopy
 from functools import cache
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+import yaml
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
+
 from .config import load_character_pack
+from .contracts import Contract, EntityType, Key, NarrativeOpportunity, PackageVersion
+from .entities import overlay_entities
 
 _BUILTIN_WORLDS = frozenset({"house", "cafe_rain"})
 _WORLD_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,48}$")
@@ -30,6 +36,102 @@ _DEFAULT_DURATIONS = {
 }
 
 
+class NativeWorldSource(Contract):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    id: str
+    name: str
+    locations: dict[Key, dict] = Field(min_length=1)
+    actors: dict[Key, dict] = Field(min_length=1)
+    positions: dict[Key, Key] = Field(default_factory=dict)
+    doors: dict[Key, dict] = Field(default_factory=dict)
+    edges: list[dict] = Field(default_factory=list)
+    scenarios: dict[Key, dict] = Field(default_factory=dict)
+    items: dict[Key, dict] = Field(default_factory=dict)
+    clock_seconds: int = Field(default=64800, ge=0)
+
+
+class WorldCompileError(ValueError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def _expand_native_packs(world: dict) -> None:
+    configured = os.environ.get("RP_CHARACTER_PACKS_DIR", "").strip()
+    bundled = Path(__file__).with_name("data") / "characters"
+    roots = [Path(configured), bundled] if configured else [bundled]
+    for actor_id, actor in world["actors"].items():
+        if "character_pack" not in actor:
+            continue
+        name = actor["character_pack"]
+        if not isinstance(name, str) or not _WORLD_ID_RE.fullmatch(name):
+            raise WorldCompileError("invalid_character_pack")
+        path = next(
+            (
+                candidate
+                for root in roots
+                if (candidate := (root / name).resolve()).parent == root.resolve()
+                and candidate.is_dir()
+            ),
+            None,
+        )
+        if path is None:
+            raise WorldCompileError("character_pack_not_found")
+        try:
+            merged = load_character_pack(path, complete=True)
+        except (OSError, TypeError, ValueError, yaml.YAMLError):
+            raise WorldCompileError("invalid_character_pack") from None
+        # A world may override profile details for its own setting.
+        for key, value in actor.items():
+            if key == "character_pack":
+                continue
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key] = {**merged[key], **value}
+            elif value is not None:
+                merged[key] = value
+        world["actors"][actor_id] = merged
+
+
+def compile_native_world(source: dict | str, *, source_format: str = "yaml") -> dict:
+    """Validate and compile native data without importing third-party formats."""
+    if isinstance(source, str):
+        try:
+            source = json.loads(source) if source_format == "json" else yaml.safe_load(source)
+        except (ValueError, yaml.YAMLError):
+            raise WorldCompileError("invalid_world_document") from None
+    try:
+        world = NativeWorldSource.model_validate(source).model_dump()
+    except ValidationError:
+        raise WorldCompileError("invalid_world_schema") from None
+    _expand_native_packs(world)
+    try:
+        if set(world["positions"]) - ({"user"} | world["actors"].keys()):
+            raise ValueError("unknown_position_actor")
+        if (world.get("player") or {}).get("id", "user") != "user":
+            raise ValueError("invalid_player")
+        result = validate_and_normalize_world(world)
+        for scenario in result["scenarios"].values():
+            door_states = scenario.get("doors", scenario)
+            if not isinstance(door_states, dict) or any(
+                door not in result["doors"] or status not in {"open", "closed", "locked"}
+                for door, status in door_states.items()
+            ):
+                raise ValueError("invalid_scenario_doors")
+        for item in result["items"].values():
+            if "location" in item and item["location"] not in result["locations"]:
+                raise ValueError("unknown_item_location")
+            if "unlocks" in item and item["unlocks"] not in result["doors"]:
+                raise ValueError("unknown_item_door")
+        if any(type(value) is not int or value < 0 for value in result["durations"].values()):
+            raise ValueError("invalid_action_duration")
+        # This also rejects cycles and non-JSON scalar types carried in YAML metadata.
+        json.dumps(result, allow_nan=False)
+    except (AttributeError, RecursionError, TypeError, ValueError):
+        raise WorldCompileError("invalid_world_schema") from None
+    return result
+
+
 def custom_worlds_dir() -> Path:
     configured = os.environ.get("RP_CUSTOM_WORLDS_DIR", "").strip()
     return Path(configured) if configured else Path(".runtime/custom_worlds")
@@ -42,7 +144,11 @@ def published_worlds_dir() -> Path:
 
 @cache
 def _load_json(path_str: str) -> dict:
-    raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    path = Path(path_str)
+    text = path.read_text(encoding="utf-8")
+    if path.suffix in {".yaml", ".yml"}:
+        return compile_native_world(text)
+    raw = json.loads(text)
     actors = raw.get("actors")
     if isinstance(actors, dict) and any(
         isinstance(cfg, dict) and cfg.get("character_pack") for cfg in actors.values()
@@ -68,12 +174,22 @@ def _world_paths() -> list[Path]:
     paths: list[Path] = [data_dir / "house.json"]
     worlds_dir = data_dir / "worlds"
     if worlds_dir.is_dir():
-        paths.extend(sorted(worlds_dir.glob("*.json")))
+        paths.extend(
+            sorted(
+                path for path in worlds_dir.iterdir() if path.suffix in {".json", ".yaml", ".yml"}
+            )
+        )
     extra_dir = os.environ.get("RP_WORLDS_DIR", "").strip()
     if extra_dir:
         extra_path = Path(extra_dir)
         if extra_path.is_dir():
-            paths.extend(sorted(extra_path.glob("*.json")))
+            paths.extend(
+                sorted(
+                    path
+                    for path in extra_path.iterdir()
+                    if path.suffix in {".json", ".yaml", ".yml"}
+                )
+            )
     custom_dir = custom_worlds_dir()
     if custom_dir.is_dir():
         paths.extend(sorted(custom_dir.glob("*.json")))
@@ -157,7 +273,8 @@ def resolve_world_for_scenario(scenario: str, world_id: str | None = None) -> tu
 
 
 def world_for_state(state: dict) -> dict:
-    return load_world(str(state.get("world_id") or "house"))
+    world = load_world(str(state.get("world_id") or "house"))
+    return overlay_entities(world, state.get("entity_registry") or {})
 
 
 def _slugify(value: str, fallback: str) -> str:
@@ -189,12 +306,30 @@ def validate_and_normalize_world(world_data: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("invalid_world_pack")
 
     loc_ids = set(locations.keys())
+    try:
+        extensibility = TypeAdapter(dict[Key, list[EntityType]]).validate_python(
+            world_data.get("extensibility") or {}, strict=True
+        )
+        opportunities = TypeAdapter(list[NarrativeOpportunity]).validate_python(
+            world_data.get("narrative_opportunities") or [], strict=True
+        )
+    except ValidationError as exc:
+        raise ValueError("invalid_world_pack") from exc
+    if (
+        not set(extensibility) <= loc_ids
+        or len(opportunities) > 64
+        or len({item.id for item in opportunities}) != len(opportunities)
+        or any(item.location not in loc_ids for item in opportunities)
+    ):
+        raise ValueError("invalid_world_pack")
     norm_locations = {
-        str(lid): {"name": str((cfg or {}).get("name") or lid)} for lid, cfg in locations.items()
+        str(lid): {**deepcopy(cfg or {}), "name": str((cfg or {}).get("name") or lid)}
+        for lid, cfg in locations.items()
     }
     raw_doors = world_data.get("doors") or {}
     norm_doors = {
-        str(did): {"name": str((cfg or {}).get("name") or did)} for did, cfg in raw_doors.items()
+        str(did): {**deepcopy(cfg or {}), "name": str((cfg or {}).get("name") or did)}
+        for did, cfg in raw_doors.items()
     }
     norm_edges = []
     for edge in world_data.get("edges") or []:
@@ -246,6 +381,21 @@ def validate_and_normalize_world(world_data: dict[str, Any]) -> dict[str, Any]:
         weights.setdefault("social_benefit", 0.30)
         weights.setdefault("cost_avoidance", 0.20)
         norm_actors[nid] = {
+            **deepcopy(
+                {
+                    key: cfg[key]
+                    for key in (
+                        "character_id",
+                        "aliases",
+                        "soul",
+                        "voice_examples",
+                        "skills",
+                        "boundary_thresholds",
+                        "default_dynamic_state",
+                    )
+                    if key in cfg
+                }
+            ),
             "name": str(cfg.get("name") or nid),
             "age": int(cfg.get("age", 24)),
             "accepts_invites": bool(cfg.get("accepts_invites", True)),
@@ -301,6 +451,16 @@ def validate_and_normalize_world(world_data: dict[str, Any]) -> dict[str, Any]:
         "edges": norm_edges,
         "doors": norm_doors,
         "scenarios": scenarios,
+        **{
+            key: deepcopy(world_data[key])
+            for key in (
+                "scenario_labels", "initial_activities", "world_lore", "lorebook", "activities",
+                "reserved_entity_names",
+            )
+            if key in world_data
+        },
+        "extensibility": extensibility,
+        "narrative_opportunities": [item.model_dump() for item in opportunities],
         "items": deepcopy(world_data.get("items") or {}),
         "positions": norm_positions,
         "actors": norm_actors,
@@ -321,8 +481,8 @@ def validate_and_normalize_world(world_data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def save_custom_world(world_data: dict[str, Any]) -> dict[str, Any]:
-    normalized = validate_and_normalize_world(world_data)
+def save_custom_world(world_data: dict[str, Any], *, compiled: bool = False) -> dict[str, Any]:
+    normalized = world_data if compiled else validate_and_normalize_world(world_data)
     target_dir = custom_worlds_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f"{normalized['id']}.json"
@@ -345,24 +505,54 @@ def delete_custom_world(world_id: str) -> None:
     clear_world_cache()
 
 
-def export_world_pack(world_id: str) -> dict[str, Any]:
-    world = deepcopy(load_world(world_id))
+_PRIVATE_PACK_FIELDS = frozenset({
+    "session", "session_id", "sessions", "snapshots", "branches", "branch_id", "transcript",
+    "entity_registry", "messages", "memory", "memories", "initial_memories", "private_memory",
+    "private_memories", "memory_summaries", "acc_runtime", "credentials", "credential",
+    "api_key", "api_keys", "token", "access_token", "authorization", "secret", "secrets",
+    "debug", "trace", "debug_trace", "last_generation", "active_generation", "package_manifest",
+})
+_PACKAGE_ID_MAPS = frozenset({
+    "locations", "actors", "doors", "positions", "items", "relationships", "scenarios",
+    "scenario_labels", "fact_catalog", "world_truths", "topics", "initial_facts",
+    "initial_goals", "initial_beliefs", "initial_activities", "extensibility", "portraits",
+})
+
+
+def _static_package_data(value: Any, *, id_map: bool = False) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _static_package_data(item, id_map=key in _PACKAGE_ID_MAPS and not id_map)
+            for key, item in value.items()
+            if id_map or key.casefold().replace("-", "_") not in _PRIVATE_PACK_FIELDS
+        }
+    if isinstance(value, list):
+        return [_static_package_data(item) for item in value]
+    return value
+
+
+def export_world_pack(world_id: str, version: str = "1.0.0") -> dict[str, Any]:
+    TypeAdapter(PackageVersion).validate_python(version)
+    world = _static_package_data(load_world(world_id))
     from .assets import list_assets
 
     asset_refs = [
         {"id": a["id"], "type": a["type"], "entity_id": a["entity_id"], "uri": a["uri"]}
         for a in list_assets(world_id=world_id)
+        if a.get("visibility_policy") in {"character_public_appearance", "scene_public", "public"}
     ]
     world["package_manifest"] = {
         "schema_version": 1,
         "format": "rp-engine-world-package-v1",
         "id": str(world.get("id") or world_id),
         "name": str(world.get("name") or world_id),
-        "version": "1.0.0",
+        "version": version,
         "tags": [str(world.get("default_genre") or "slice_of_life"), "vi-VN"],
         "plugins_recommended": list(world.get("recommended_plugins") or []),
         "asset_refs": asset_refs,
     }
+    encoded = json.dumps(world, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    world["package_manifest"]["content_hash"] = sha256(encoded.encode("utf-8")).hexdigest()
     return world
 
 
@@ -485,24 +675,28 @@ def publish_world_package(
     author: str = "Tác giả nội bộ",
     description: str = "",
     tags: list[str] | None = None,
+    version: str = "1.0.0",
+    reviewed_hash: str | None = None,
 ) -> dict[str, Any]:
     """Publish a sanitized static world package without private session/memory/credential data."""
     if not _WORLD_ID_RE.fullmatch(world_id):
         raise ValueError("unknown_world")
-    pkg = export_world_pack(world_id)
-    for forbidden_key in ("sessions", "memories", "api_keys", "debug", "acc_runtime"):
-        pkg.pop(forbidden_key, None)
-    manifest = dict(pkg.get("package_manifest") or {})
-    if tags:
-        manifest["tags"] = [str(t).strip() for t in tags if str(t).strip()][:8]
+    pkg = export_world_pack(world_id, version)
+    manifest = pkg["package_manifest"]
+    content_hash = manifest["content_hash"]
+    if reviewed_hash is not None and reviewed_hash != content_hash:
+        raise FileExistsError("package_review_stale")
+    package_id = f"pub_{world_id}" if version == "1.0.0" else f"pub_{world_id}--v{version}"
     entry = {
-        "package_id": f"pub_{world_id}",
+        "package_id": package_id,
+        "version": version,
+        "content_hash": content_hash,
         "title": str(pkg.get("name") or world_id),
         "author": str(author or "Tác giả nội bộ").strip()[:80],
         "description": str(description or f"Gói thế giới {pkg.get('name', world_id)}").strip()[
             :280
         ],
-        "tags": manifest.get("tags") or [],
+        "tags": [str(t).strip() for t in tags if str(t).strip()][:8] if tags else manifest["tags"],
         "plugins_recommended": manifest.get("plugins_recommended") or [],
         "published": True,
         "world": pkg,
@@ -510,7 +704,14 @@ def publish_world_package(
     pdir = published_worlds_dir()
     pdir.mkdir(parents=True, exist_ok=True)
     target = pdir / f"{entry['package_id']}.package.json"
-    target.write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding="utf-8")
+    if target.is_file():
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        if saved != entry:
+            raise FileExistsError("package_version_exists")
+    else:
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(target)
     return {k: v for k, v in entry.items() if k != "world"}
 
 
@@ -546,6 +747,8 @@ def list_community_worlds() -> list[dict[str, Any]]:
                         "tags": list(raw.get("tags") or []),
                         "plugins_recommended": list(raw.get("plugins_recommended") or []),
                         "published": True,
+                        "version": str(raw.get("version") or "1.0.0"),
+                        "content_hash": raw.get("content_hash"),
                         "actor_count": len(w.get("actors") or {}),
                         "location_count": len(w.get("locations") or {}),
                     }

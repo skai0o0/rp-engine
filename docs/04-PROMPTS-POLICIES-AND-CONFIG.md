@@ -106,6 +106,8 @@ Ký hiệu: `●` = Chịu trách nhiệm chính · `○` = Tham gia hỗ trợ 
 
 Mỗi `ModelProfile` pin model ID, provider/route, prompt version và **một** chế độ output đã qua smoke test; adapter không tự đổi sang chế độ khác hoặc thực hiện tool loop trong cùng generation. Prompt giới hạn số lượng và nội dung đề xuất, không cam kết độ dài reasoning. Adapter chuẩn hóa kết quả về cùng schema, sau đó engine chạy validator độc lập. Danh sách ID và phạm vi hỗ trợ ở [ADR-002](06-ADR.md).
 
+Adapter hosted đọc hai tệp core theo phiên bản trong `rp_engine/data/prompts/core/{cognition,expression}/`. Máy chủ chọn mặc định qua `RP_COGNITION_PROMPT_VERSION` và `RP_EXPRESSION_PROMPT_VERSION` (`v1`). Mỗi generation lưu cặp phiên bản và SHA-256 của nội dung trong trace và checkpoint. Retry dùng lại cặp đã lưu. Lưu bản phát hành cũ song song khi tạo phiên bản mới. Save cũ không có cặp phiên bản sử dụng profile hiện hành và ghi nguồn `legacy_current`. Adapter mock ghi riêng phiên bản hợp đồng deterministic `mock-v1`.
+
 ### 3.2. Prompt Cognition dùng chung (Cấu trúc 8 phần)
 
 ```markdown

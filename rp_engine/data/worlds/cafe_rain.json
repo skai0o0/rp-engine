@@ -4,6 +4,11 @@
   "format": "rp-engine-world-v0.4",
   "default_genre": "slice_of_life",
   "clock_seconds": 61200,
+  "extensibility": {"counter": ["location", "object", "character"]},
+  "narrative_opportunities": [
+    {"id": "rain_window", "location": "window_table", "at": 62040,
+     "text": "Mưa rào vừa ngớt. Từ bàn cửa sổ, bạn có thể nhìn rõ con phố phản chiếu ánh đèn."}
+  ],
   "player": {"id": "user", "name": "Bạn"},
   "locations": {
     "counter": {"name": "Quầy pha chế"},

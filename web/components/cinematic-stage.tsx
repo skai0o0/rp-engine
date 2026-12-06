@@ -50,6 +50,14 @@ function speakCharacterLine(
   }
 }
 
+function stopSpeech() {
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+    /* Voice remains optional when browser audio is unavailable. */
+  }
+}
+
 function CastPortrait({ member }: { member: CinematicStageCast }) {
   const [imgFailed, setImgFailed] = useState(false);
   useEffect(() => {
@@ -107,6 +115,7 @@ export function CinematicStage({
 }) {
   const [bgFailed, setBgFailed] = useState(false);
   const [ambientOn, setAmbientOn] = useState(false);
+  const [ambientUnavailable, setAmbientUnavailable] = useState(false);
   const [ambientVol, setAmbientVol] = useState(25);
   const [replayOpen, setReplayOpen] = useState(false);
   const [replayLoading, setReplayLoading] = useState(false);
@@ -139,7 +148,11 @@ export function CinematicStage({
       oscRefs.current = [];
       gainNodeRef.current = null;
       if (audioCtxRef.current) {
-        void audioCtxRef.current.close().catch(() => {});
+        try {
+          void audioCtxRef.current.close().catch(() => {});
+        } catch {
+          /* Some browser audio environments are already disconnected. */
+        }
         audioCtxRef.current = null;
       }
     }
@@ -152,8 +165,13 @@ export function CinematicStage({
       const Ctor =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Ctor) return stopAmbient;
+      if (!Ctor) {
+        setAmbientUnavailable(true);
+        setAmbientOn(false);
+        return stopAmbient;
+      }
       const ctx = new Ctor();
+      audioCtxRef.current = ctx;
       const gain = ctx.createGain();
       const filter = ctx.createBiquadFilter();
       filter.type = "lowpass";
@@ -163,6 +181,7 @@ export function CinematicStage({
       oscA.type = "sine";
       oscA.frequency.value = 174.61;
       const oscB = ctx.createOscillator();
+      oscRefs.current = [oscA, oscB];
       oscB.type = "triangle";
       oscB.frequency.value = 261.63;
       oscA.connect(filter);
@@ -171,11 +190,12 @@ export function CinematicStage({
       gain.connect(ctx.destination);
       oscA.start();
       oscB.start();
-      audioCtxRef.current = ctx;
       gainNodeRef.current = gain;
-      oscRefs.current = [oscA, oscB];
+      setAmbientUnavailable(false);
     } catch {
-      /* AudioContext unavailable or blocked in automation environments. */
+      stopAmbient();
+      setAmbientUnavailable(true);
+      setAmbientOn(false);
     }
     return stopAmbient;
   }, [ambientOn]);
@@ -208,6 +228,11 @@ export function CinematicStage({
     const member = cinematic.stage_cast.find((c) => c.id === latest.speaker_id);
     speakCharacterLine(latest.text, member?.voice_profile);
   }, [ttsEnabled, session?.id, session?.branch_id, session?.messages, cinematic]);
+
+  useEffect(() => {
+    if (!ttsEnabled) stopSpeech();
+    return stopSpeech;
+  }, [ttsEnabled]);
 
   useEffect(() => {
     const el = replayDialogRef.current;
@@ -308,6 +333,7 @@ export function CinematicStage({
                 {ambientOn ? <Volume2 size={13} aria-hidden="true" /> : <VolumeX size={13} aria-hidden="true" />}
                 Âm nền
               </button>
+              {ambientUnavailable && <span className="helper" role="status">Âm nền không khả dụng.</span>}
               {ambientOn && (
                 <label className="stage-vol-wrap">
                   <span className="sr-only">Âm lượng âm nền</span>
@@ -333,13 +359,7 @@ export function CinematicStage({
                 type="button"
                 className="tab-pill"
                 aria-label="Ngừng đọc"
-                onClick={() => {
-                  try {
-                    window.speechSynthesis?.cancel();
-                  } catch {
-                    /* Ignore if unavailable. */
-                  }
-                }}
+                onClick={stopSpeech}
               >
                 <Square size={12} aria-hidden="true" /> Ngừng đọc
               </button>

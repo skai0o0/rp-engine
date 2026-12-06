@@ -78,6 +78,73 @@ def set_speaker_cooldown(state: dict[str, Any], npc_id: str, cooldown_seconds: i
     state.setdefault("speaker_cooldowns", {})[npc_id] = now + int(cooldown_seconds)
 
 
+def refresh_attention(world: dict, state: dict) -> None:
+    """Reset transient focus from each actor's current task, alertness and fatigue."""
+    attention = state.setdefault("attention", {})
+    for npc_id in world["actors"]:
+        status = state["actor_status"].get(npc_id, "awake")
+        task = state["activity_tasks"].get(npc_id) or {}
+        active = task.get("status") == "running"
+        fatigue = float((state.get("needs", {}).get(npc_id) or {}).get("fatigue", 0.0))
+        attention[npc_id] = {
+            "primary_focus": task.get("id") if active else None,
+            "alertness": round(0.0 if status == "sleeping" else max(0.2, 0.9 - fatigue * 0.7), 3),
+            "distraction": round(float(task.get("priority", 0.5)) * 0.75 if active else 0.0, 3),
+            "engagement": 0.0,
+        }
+
+
+def attend_event(
+    state: dict, npc_id: str, event_id: str, *, directed: bool, salience: float
+) -> bool:
+    """Gate encoding after physical access. A weaker cue cannot displace a stronger focus."""
+    focus = state["attention"][npc_id]
+    engagement = round(min(1.0, salience * (0.55 + 0.45 * focus["alertness"])), 3)
+    if not directed and engagement < focus["distraction"]:
+        return False
+    if directed or engagement >= focus["engagement"]:
+        focus.update(primary_focus=event_id, engagement=engagement)
+    return True
+
+
+def advance_narrative(world: dict, state: dict, previous_seconds: int, events: list[dict]) -> dict | None:
+    """Release one due, authored opportunity in the current scene without choosing NPC actions."""
+    director = state.setdefault("narrative", {"recent_actions": [], "opened": {}})
+    now = state["clock_seconds"]
+    location = state["positions"][world["player"]["id"]]
+    recent = director["recent_actions"]
+    recent.extend(f"{location}:{event['kind']}" for event in events if event["outcome"] != "not_performed")
+    del recent[:-12]
+    unresolved = sum(
+        question.get("status") == "open"
+        for questions in state.get("open_questions", {}).values()
+        for question in questions.values()
+    )
+    conflict = sum(event["outcome"] in {"locked", "resisted", "declined"} for event in events)
+    repetition = round(1.0 - len(set(recent)) / max(1, len(recent)), 3) if recent else 0.0
+    tension = max((rel.get("anger", 0.0) for rel in state["relationships"].values()), default=0.0)
+    director["signals"] = {
+        "conflict": conflict, "tension": tension, "unresolved": unresolved,
+        "pacing": max(0, now - director.get("last_opened_at", previous_seconds)),
+        "novelty": round(1.0 - repetition, 3), "repetition": repetition,
+    }
+    for opportunity in world.get("narrative_opportunities") or []:
+        opportunity_id = opportunity["id"]
+        due = int(opportunity["at"])
+        if (
+            opportunity["location"] != location
+            or not due <= now < due + int(opportunity.get("expires_after_s", 900))
+            or opportunity_id in director["opened"]
+            or now - director.get("last_opened_at", -120) < 120
+            or repetition < float(opportunity.get("min_repetition", 0.0))
+        ):
+            continue
+        director["opened"][opportunity_id] = now
+        director["last_opened_at"] = now
+        return opportunity
+    return None
+
+
 def advance_living_world(world: dict, state: dict, previous_seconds: int) -> None:
     """Advance scheduled world events and DES Activity state machines at turn boundaries (§21)."""
     ensure_living_state(world, state)

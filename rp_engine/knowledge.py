@@ -6,6 +6,7 @@ import json
 import re
 from copy import deepcopy
 from functools import cache
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,12 @@ from .memory import cosine_sparse, fold_vi, semantic_vector
 
 _ALLOWED_STATUSES = {"draft", "approved", "deprecated"}
 _DISALLOWED_SCOPE_ERROR = "invalid_scope"
+_RETRIEVAL_FILTERS = frozenset({"actor_ids", "event_kinds", "genre_ids", "known_fact_ids", "world_ids"})
+_RETRIEVAL_STOP_WORDS = frozenset({
+    "and", "are", "for", "how", "me", "not", "our", "she", "the", "this", "with", "you", "your",
+    "anh", "ban", "bao", "cau", "chi", "cho", "cua", "day", "minh", "mot", "nhe", "nay", "roi",
+    "thi", "toi", "voi", "xin", "vay", "qua",
+})
 
 _INJECTION_PATTERNS = (
     re.compile(r"ignore\s+(?:all\s+)?previous\s+instructions?", re.IGNORECASE),
@@ -85,11 +92,29 @@ def validate_knowledge_record(record: dict[str, Any]) -> list[str]:
             errors.append(f"missing_{key}")
     if record.get("status") not in _ALLOWED_STATUSES:
         errors.append("invalid_status")
+    if not isinstance(record.get("id"), str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,80}", record["id"]):
+        errors.append("invalid_id")
     if record.get("scope") != "simulator_reference":
         errors.append(_DISALLOWED_SCOPE_ERROR)
     score = record.get("quality_score")
     if not isinstance(score, (int, float)) or not 0.0 <= float(score) <= 1.0:
         errors.append("invalid_quality_score")
+    filters = record.get("retrieval_filters", {})
+    if (
+        not isinstance(filters, dict)
+        or not filters.keys() <= _RETRIEVAL_FILTERS
+        or any(
+            not isinstance(values, list) or not values
+            or any(not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,80}", value) for value in values)
+            for values in filters.values()
+        )
+    ):
+        errors.append("invalid_retrieval_filters")
+    english = record.get("retrieval_terms_en", [])
+    if not isinstance(english, list) or len(english) > 12 or any(
+        not isinstance(term, str) or not 1 <= len(term.strip()) <= 120 for term in english
+    ):
+        errors.append("invalid_english_retrieval_terms")
     for text in _iter_strings(record):
         for pat in _INJECTION_PATTERNS:
             if pat.search(text):
@@ -119,8 +144,24 @@ def _prepare_record(raw: dict[str, Any], default_domain: str) -> dict[str, Any]:
     vec = semantic_vector(" ".join(corpus_parts))
     record["_folded_triggers"] = folded_triggers
     record["_vec"] = vec
+    english = record.get("retrieval_terms_en") or []
+    if english:
+        record["_folded_triggers"].extend(fold_vi(term) for term in english)
+        record["_vec_en"] = semantic_vector(" ".join(english))
+    phrases = [trigger.split() for trigger in record["_folded_triggers"]]
+    record["_trigger_pairs"] = {pair for phrase in phrases if len(phrase) >= 3 for pair in pairwise(phrase)}
+    strengths = (0.0, 0.06, 0.24, 0.46, 0.52)
+    record["_trigger_patterns"] = [
+        (re.compile(rf"\b{re.escape(trigger)}\b"), strengths[min(4, len(words))])
+        for trigger, words in zip(record["_folded_triggers"], phrases, strict=True)
+    ]
+    record["_terms"] = _retrieval_terms(" ".join([str(record.get("title", "")), *record["_folded_triggers"]]))
     record["_event_kinds"] = set(record.get("event_kinds") or [])
     return record
+
+
+def _retrieval_terms(text: str) -> set[str]:
+    return {word for word in re.findall(r"\b\w{3,}\b", fold_vi(text)) if word not in _RETRIEVAL_STOP_WORDS}
 
 
 @cache
@@ -457,14 +498,26 @@ def _score_record(
     *,
     query_vec: dict[int, float],
     folded_query: str,
+    query_terms: set[str],
+    query_pairs: set[tuple[str, str]],
     event_kinds: set[str],
     folded_questions: str,
     context_tags: set[str],
 ) -> float:
-    semantic_sim = cosine_sparse(query_vec, record["_vec"]) if query_vec else 0.0
-    trigger_hits = sum(1 for trig in record["_folded_triggers"] if trig and trig in folded_query)
-    if trigger_hits:
-        semantic_sim = min(1.0, semantic_sim + min(0.65, 0.45 + 0.1 * (trigger_hits - 1)))
+    semantic_sim = max(
+        cosine_sparse(query_vec, record["_vec"]),
+        cosine_sparse(query_vec, record.get("_vec_en", {})),
+    ) if query_vec else 0.0
+    # Hashed character n-grams are noisy on short inputs. Prefer observed word overlap
+    # and complete phrases over accidental similarity between unrelated character grams.
+    phrase_bonus = max(
+        (strength for regex, strength in record["_trigger_patterns"] if regex.search(folded_query)),
+        default=0.0,
+    )
+    if query_pairs & record["_trigger_pairs"]:
+        phrase_bonus = max(phrase_bonus, 0.16)
+    matched_terms = len(query_terms & record["_terms"])
+    semantic_sim = min(1.0, semantic_sim * 0.45 + min(0.4, 0.10 * matched_terms) + phrase_bonus)
 
     rec_kinds = record["_event_kinds"]
     event_match = 1.0 if (not rec_kinds or (event_kinds & rec_kinds)) else 0.25
@@ -489,6 +542,16 @@ def _score_record(
         + 0.10 * quality,
         4,
     )
+
+
+def _matches_retrieval_metadata(record: dict, metadata: dict[str, set[str]]) -> bool:
+    for field, allowed in (record.get("retrieval_filters") or {}).items():
+        if field == "known_fact_ids":
+            if not set(allowed) <= metadata[field]:
+                return False
+        elif not metadata[field].intersection(allowed):
+            return False
+    return True
 
 
 def _compact_record(rec: dict[str, Any]) -> dict[str, Any]:
@@ -659,8 +722,14 @@ def route_cognitive_knowledge(
     records_pool = list(raw_bundle["records"])
     contrastive_pool = list(raw_bundle["contrastive"])
     if extra_records:
+        reserved_ids = {rec["id"] for rec in [*records_pool, *contrastive_pool]}
         for raw in extra_records:
-            if not validate_knowledge_record(raw) and raw.get("status") == "approved":
+            if (
+                not validate_knowledge_record(raw)
+                and raw.get("status") == "approved"
+                and raw["id"] not in reserved_ids
+            ):
+                reserved_ids.add(raw["id"])
                 prepared = _prepare_record(raw, str(raw.get("domain", "situations")))
                 if prepared["domain"] == "contrastive_examples":
                     contrastive_pool.append(prepared)
@@ -681,8 +750,17 @@ def route_cognitive_knowledge(
             query_texts = [str(ev.get("kind", "")) for ev in ev_list]
         query_str = " ".join(query_texts)
         folded_query = fold_vi(query_str)
+        query_terms = _retrieval_terms(folded_query)
+        query_pairs = set(pairwise(re.findall(r"\w+", folded_query)))
         query_vec = semantic_vector(query_str)
         event_kinds = {str(ev.get("kind", "")) for ev in ev_list if ev.get("kind")}
+        metadata = {
+            "actor_ids": {npc_id},
+            "event_kinds": event_kinds,
+            "genre_ids": {genre["id"]},
+            "known_fact_ids": set((state.get("knowledge") or {}).get(npc_id) or {}),
+            "world_ids": {world["id"]} if world.get("id") else set(),
+        }
         open_qs = " ".join(
             str(q.get("text", ""))
             for q in (state.get("open_questions", {}).get(npc_id) or {}).values()
@@ -700,10 +778,14 @@ def route_cognitive_knowledge(
 
         rec_ranked = []
         for rec in records_pool:
+            if not _matches_retrieval_metadata(rec, metadata):
+                continue
             score = _score_record(
                 rec,
                 query_vec=query_vec,
                 folded_query=folded_query,
+                query_terms=query_terms,
+                query_pairs=query_pairs,
                 event_kinds=event_kinds,
                 folded_questions=folded_qs,
                 context_tags=context_tags,
@@ -717,10 +799,14 @@ def route_cognitive_knowledge(
         ctr_ranked = []
         if mode != "no_contrastive":
             for rec in contrastive_pool:
+                if not _matches_retrieval_metadata(rec, metadata):
+                    continue
                 score = _score_record(
                     rec,
                     query_vec=query_vec,
                     folded_query=folded_query,
+                    query_terms=query_terms,
+                    query_pairs=query_pairs,
                     event_kinds=event_kinds,
                     folded_questions=folded_qs,
                     context_tags=context_tags,

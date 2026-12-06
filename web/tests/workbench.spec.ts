@@ -18,6 +18,14 @@ async function sample(page: Page, index: number) {
   await page.getByRole("button", { name: "Nạp mẫu" }).click();
 }
 
+async function savedSession(page: Page) {
+  const id = await page.evaluate(() => localStorage.getItem("rp-workbench-session"));
+  expect(id).toBeTruthy();
+  const response = await page.request.get(`/api/v1/sessions/${id}/export?scope=author`);
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+
 test("commits the Golden fixture through SSE, retries into a new branch, reopens the original", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -56,6 +64,8 @@ test("locked scenario, keyboard and order controls, private thoughts, SSE fallba
   await page.reload();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Đến bàn nhập vai" })).toBeFocused();
+  await expect(page.getByRole("link", { name: "Đến bàn nhập vai" })).toHaveCSS("outline-style", "solid");
+  expect(await page.locator(".workbench-root").evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration))).toBeLessThan(0.005);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
   await expect(scene(page).getByText("Đã khóa", { exact: true })).toBeVisible();
@@ -207,7 +217,8 @@ test("level 7 genre switch and cognitive reference knowledge inspector", async (
   const inspectorPanel = page.getByRole("region", { name: "Live Inspector" });
   await inspectorPanel.getByRole("tab", { name: "Quyết định" }).click();
   await expect(inspectorPanel.getByText("Tri thức nhận thức (L7)", { exact: true })).toBeVisible();
-  await expect(inspectorPanel.getByText(/v0\.4\.0 · epistemic_and_agency_v1/)).toBeVisible();
+  const knowledge = await (await page.request.get("/api/v1/knowledge/status")).json();
+  await expect(inspectorPanel.getByText(`v${knowledge.knowledge_version} · ${knowledge.policy_version}`, { exact: true })).toBeVisible();
   await expect(inspectorPanel.getByText("vi_prag_tuy_anh", { exact: true }).first()).toBeVisible();
 
   for (const width of [320, 1440]) {
@@ -250,6 +261,7 @@ test("dual presentation adventure and story mode switch without engine mutation 
 
   const root = page.locator(".workbench-root");
   await expect(root).toHaveAttribute("data-presentation", "adventure");
+  const saved = await savedSession(page);
 
   let turnOrSwitchCalls = 0;
   page.on("request", (req) => {
@@ -267,6 +279,117 @@ test("dual presentation adventure and story mode switch without engine mutation 
   await page.getByRole("button", { name: "HUD Mục tiêu", exact: true }).click();
   await page.getByRole("button", { name: "Adventure", exact: true }).click();
   await expect(root).toHaveAttribute("data-presentation", "adventure");
+  expect(turnOrSwitchCalls).toBe(0);
+  expect(await savedSession(page)).toEqual(saved);
+});
+
+test("mobile ACC edits Lorebook and Author Note and scopes the lifecycle trace", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await open(page, "golden");
+  const inspector = page.getByRole("region", { name: "Live Inspector" });
+  await inspector.getByRole("tab", { name: "ACC / Lore" }).click();
+  await inspector.getByLabel("Gói mẫu / Lorebook sẵn có").selectOption("house_lore_pack");
+  await inspector.getByRole("button", { name: "Nạp gói mẫu" }).click();
+  const setEntry = async (id: string, kind: "knowledge" | "instruction", content: string) => {
+    await inspector.getByLabel("Mã mục ACC").fill(id);
+    await inspector.getByLabel("Loại mục ACC").selectOption(kind);
+    await inspector.getByLabel("Kiểu kích hoạt").selectOption("always");
+    await inspector.getByLabel("Nội dung mục ACC").fill(content);
+    await inspector.getByRole("button", { name: "Thêm mục ACC" }).click();
+  };
+  await setEntry("qa_lore", "knowledge", "Ngọn đèn nhỏ nằm cạnh cửa sổ.");
+  await setEntry("qa_note", "instruction", "Giữ giọng kể nhẹ, câu ngắn.");
+  const note = inspector.getByRole("listitem").filter({ hasText: "qa_note" });
+  await note.getByRole("button", { name: "Sửa", exact: true }).click();
+  await expect(inspector.getByLabel("Mục đích chèn (Section)")).toHaveValue("author_note");
+  await inspector.getByLabel("Nội dung mục ACC").fill("Giữ nhịp kể bình tĩnh.");
+  await inspector.getByRole("button", { name: "Cập nhật mục ACC" }).click();
+  await inspector.getByRole("button", { name: "Lưu ACC" }).click();
+  await expect(inspector.getByText(/p2 · 5 mục/)).toBeVisible();
+  await page.reload();
+  await expect(inspector.getByRole("tab", { name: "ACC / Lore" })).toBeVisible();
+  await inspector.getByRole("tab", { name: "ACC / Lore" }).click();
+  await note.getByRole("button", { name: "Sửa", exact: true }).click();
+  await expect(inspector.getByLabel("Nội dung mục ACC")).toHaveValue("Giữ nhịp kể bình tĩnh.");
+  await inspector.getByRole("button", { name: "Xem trước ngữ cảnh (0 call)" }).click();
+  await expect(inspector.getByText(/Preview ACC \(p2\)/)).toBeVisible();
+
+  await sample(page, 0);
+  await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+  await expect(status(page)).toContainText("Lượt đã ghi nhận");
+  await inspector.getByRole("tab", { name: "ACC / Lore" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(inspector.getByRole("tab", { name: "Quyết định" })).toBeFocused();
+  await expect(inspector.getByText("TURN_END", { exact: true })).toBeVisible();
+  await expect(inspector.getByText(/Bằng chứng e1\.1/)).toBeVisible();
+  await inspector.getByText("Móc xử lý và kết quả hành động").click();
+  await expect(inspector.getByText(/after_commit · STATE_COMMIT/)).toBeVisible();
+  await inspector.getByRole("button", { name: "Người chơi" }).click();
+  await expect(inspector.getByText("TURN_END", { exact: true })).toHaveCount(0);
+  await expect(inspector.getByText(/qa_lore|qa_note/)).toHaveCount(0);
+});
+
+test("workbench stays playable in both modes when media fails and meets sampled contrast", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const uncaught: string[] = [];
+  page.on("pageerror", (error) => uncaught.push(error.message));
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "AudioContext", { value: class { constructor() { throw new Error("ambient offline"); } } });
+    Object.defineProperty(window, "speechSynthesis", { get() { throw new Error("voice offline"); } });
+  });
+  await page.route("**/assets/files/qa_fail*", (route) => route.abort());
+  await page.route("**/presentation?*", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    if (view.cinematic) {
+      view.cinematic.background_url = "/api/v1/assets/files/qa_fail_bg";
+      for (const member of view.cinematic.stage_cast) member.portrait_url = "/api/v1/assets/files/qa_fail_face";
+      view.cinematic.memory_cgs = [{ id: "qa", turn: 1, title: "Khung kỷ niệm", cg_url: "/api/v1/assets/files/qa_fail_cg" }];
+    }
+    await route.fulfill({ response, json: view });
+  });
+  await open(page, "golden");
+  await page.getByRole("button", { name: "Sân khấu VN", exact: true }).click();
+  const stage = page.locator(".cinematic-stage");
+  await expect(stage.locator(".stage-portrait-fallback")).toBeVisible();
+  await expect(stage.locator(".stage-backdrop-img")).toHaveCount(0);
+  await expect(stage.locator(".memory-cg-placeholder")).toBeVisible();
+  await expect(stage.getByText("Khung kỷ niệm")).toBeVisible();
+  await stage.getByRole("button", { name: "Âm nền" }).click();
+  await expect(stage.getByText("Âm nền không khả dụng.")).toBeVisible();
+  await stage.getByRole("button", { name: "Đọc thoại NPC" }).click();
+  await stage.getByRole("button", { name: "Đọc thoại Alice" }).click();
+
+  for (const [index, mode] of ["Adventure", "Story"].entries()) {
+    await page.getByRole("button", { name: mode, exact: true }).click();
+    const ratios = await page.locator(".workbench-root").evaluate((root) => {
+      const style = getComputedStyle(root);
+      const luminance = (name: string) => {
+        const hex = style.getPropertyValue(`--${name}`).trim().slice(1);
+        return [0, 2, 4].map((offset) => parseInt(hex.slice(offset, offset + 2), 16) / 255)
+          .reduce((sum, channel, index) => sum + [0.2126, 0.7152, 0.0722][index] *
+            (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4), 0);
+      };
+      const contrast = (fg: string, bg: string) => {
+        const values = [luminance(fg), luminance(bg)];
+        return (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05);
+      };
+      return [contrast("ink", "panel"), contrast("muted", "surface"), contrast("button-ink", "gold"),
+        contrast("gold", "panel"), contrast("control-border", "panel")];
+    });
+    expect(Math.min(...ratios.slice(0, 3))).toBeGreaterThanOrEqual(4.5);
+    expect(Math.min(...ratios.slice(3))).toBeGreaterThanOrEqual(3);
+    if (index === 0) {
+      await page.getByRole("group", { name: "Hành động gợi ý" }).getByRole("button", { name: "Hỏi Alice" }).click();
+    } else {
+      await sample(page, index);
+      await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+    }
+    await expect(metrics(page).getByText(`v${index + 1}`, { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  }
+  expect(uncaught).toEqual([]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("interactive location map respects locked doors and 3-tier visibility hides remote NPCs in player scope", async ({ page }) => {
@@ -536,8 +659,20 @@ test("wave 4 release b: adventure plugins, cinematic stage, read-only replay, as
   await studio.getByRole("button", { name: "Cài đặt Quán trọ Đèn Lồng · Phiêu lưu RPG" }).click();
   await expect(studio.getByText(/Đã cài đặt thế giới "Quán trọ Đèn Lồng · Phiêu lưu RPG"/)).toBeVisible();
 
-  await studio.getByRole("button", { name: "Xuất bản gói thế giới" }).click();
-  await expect(studio.getByText(/Đã xuất bản gói thế giới/)).toBeVisible();
+  const savePackage = studio.getByRole("button", { name: "Lưu gói cục bộ" });
+  await expect(savePackage).toBeDisabled();
+  await studio.getByLabel("Phiên bản gói").fill("2.4.0");
+  await studio.getByRole("button", { name: "Xem trước gói" }).click();
+  const reviewed = studio.getByLabel("Nội dung gói phiên bản 2.4.0");
+  await expect(reviewed).toBeVisible();
+  const data = JSON.parse(await reviewed.inputValue());
+  expect(data.package_manifest).toMatchObject({ version: "2.4.0", content_hash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(data.initial_memories).toBeUndefined();
+  const gotDownload = page.waitForEvent("download");
+  await studio.getByRole("button", { name: "Tải gói JSON" }).click();
+  expect((await gotDownload).suggestedFilename()).toContain(".v2.4.0.world.json");
+  await savePackage.click();
+  await expect(studio.getByText(/Đã lưu gói .* phiên bản 2\.4\.0/)).toBeVisible();
 
   await studio.getByRole("tab", { name: "Tạo thế giới" }).click();
   await studio.getByRole("button", { name: "Xóa thế giới Quán trọ Đèn Lồng (RPG)" }).click();

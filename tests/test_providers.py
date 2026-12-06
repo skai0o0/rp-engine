@@ -1,12 +1,15 @@
 import asyncio
 import json
+import time
 import traceback
+from dataclasses import replace
 from threading import Event
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from rp_engine import providers
 from rp_engine.api import create_app
 from rp_engine.providers import ProviderError, build_provider
 from rp_engine.service import MockBackend
@@ -30,8 +33,10 @@ def config(monkeypatch):
         "RP_COGNITION_ROUTE",
         "RP_COGNITION_OUTPUT",
         "RP_COGNITION_REASONING",
+        "RP_COGNITION_PROMPT_VERSION",
         "RP_EXPRESSION_MODEL",
         "RP_EXPRESSION_OUTPUT",
+        "RP_EXPRESSION_PROMPT_VERSION",
         "RP_PROVIDER_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -108,6 +113,9 @@ def test_openrouter_structured_json_and_actual_usage():
         "model": "z-ai/glm-5.3-flash",
         "mode": "live",
         "output_mode": "json",
+        "prompt_version": providers.resolve_prompt_versions(
+            provider.cognition, provider.expression
+        )["cognition"],
         "cost": 0.012,
         "input_tokens": 10,
         "output_tokens": 20,
@@ -167,6 +175,120 @@ def test_openrouter_terminal_tool_and_pinned_route(monkeypatch):
     assert body["tool_choice"]["function"]["name"] == "submit_cognitive_proposal"
     assert not {"response_format", "temperature", "models", "reasoning"}.intersection(body)
     assert "Discard" not in repr(result)
+
+
+def test_prompt_versions_pin_both_requests_and_expression_retry_after_restart(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("openai")
+    pytest.importorskip("google.genai")
+    temp_prompts = tmp_path / "prompts"
+    for role in ("cognition", "expression"):
+        target = temp_prompts / role
+        target.mkdir(parents=True)
+        original = providers._CORE_PROMPTS_DIR / role / "v1.md"
+        (target / "v1.md").write_bytes(original.read_bytes())
+        (target / "v2.md").write_text(f"{role} version two")
+    monkeypatch.setattr(providers, "_CORE_PROMPTS_DIR", temp_prompts)
+    providers._prompt.cache_clear()
+
+    def cognition(request):
+        body = _json(request)
+        payload = mock_proposal(json.loads(body["messages"][1]["content"]))
+        response = _call_openrouter_response({"content": json.dumps(payload)})
+        return httpx.Response(200, json=response)
+
+    def expression(request):
+        steps = json.loads(_json(request)["input"])["steps"]
+        payload = {
+            "messages": [
+                {
+                    "step_id": step["step_id"],
+                    "speaker_id": step["speaker_id"],
+                    "text": f"{step['pronouns']['self_term'].capitalize()} đang nghe đây.",
+                }
+                for step in steps
+            ]
+        }
+        response = _call_google_response(
+            [{"type": "model_output", "content": [{"type": "text", "text": json.dumps(payload)}]}]
+        )
+        return httpx.Response(200, json=response)
+
+    def settle(client, url, row):
+        for _ in range(300):
+            done = client.get(f"{url}/generations/{row['id']}").json()
+            if done["status"] != "running":
+                assert done["status"] == "committed", done
+                return done
+            time.sleep(0.01)
+        pytest.fail("Generation did not settle")
+
+    provider, requests = _mock_provider(router=cognition, google=expression)
+    db_path = tmp_path / "pins.sqlite3"
+    try:
+        with TestClient(
+            create_app(db_path, backend=provider), base_url="http://localhost"
+        ) as client:
+            session = client.post("/api/v1/sessions", json={}).json()
+            url = f"/api/v1/sessions/{session['id']}"
+            row = client.post(
+                f"{url}/turns",
+                json={
+                    "client_request_id": "turn-1",
+                    "expected_state_version": 0,
+                    "branch_id": session["branch_id"],
+                    "segments": [{"kind": "say", "text": "Chào cậu", "target": "alice"}],
+                },
+            ).json()
+            generation = settle(client, url, row)
+            pins = generation["metrics"]["prompt_versions"]
+            assert generation["metrics"]["cognition"]["prompt_version"] == pins["cognition"]
+            assert generation["metrics"]["expression"]["prompt_version"] == pins["expression"]
+            assert generation["api_calls"] == 2
+            checkpoint = client.app.state.service.store.cognition_checkpoint(
+                session["id"], row["id"]
+            )
+            assert checkpoint["prompt_versions"] == pins
+            stored = client.app.state.service.store.generation(session["id"], row["id"])
+            assert stored["plan"]["prompt_versions"] == pins
+
+        sent_cognition, sent_expression = [_json(request) for request in requests]
+        assert sent_cognition["messages"][0]["content"].startswith(
+            (temp_prompts / "cognition/v1.md").read_text(encoding="utf-8").strip()
+        )
+        assert sent_expression["system_instruction"].startswith(
+            (temp_prompts / "expression/v1.md").read_text(encoding="utf-8").strip()
+        )
+        requests.clear()
+        changed = replace(
+            provider,
+            cognition=replace(provider.cognition, prompt_version="v2"),
+            expression=replace(provider.expression, prompt_version="v2"),
+        )
+        with TestClient(
+            create_app(db_path, backend=changed), base_url="http://localhost"
+        ) as client:
+            retry = client.post(
+                f"{url}/generations/{row['id']}/retry",
+                json={
+                    "client_request_id": "retry-1",
+                    "expected_state_version": 1,
+                    "branch_id": session["branch_id"],
+                    "mode": "expression",
+                },
+            )
+            assert retry.status_code == 202, retry.json()
+            done = settle(client, url, retry.json())
+            assert done["metrics"]["prompt_versions"] == pins
+            assert done["metrics"]["prompt_version_source"] == "checkpoint"
+            assert done["api_calls"] == 1
+            [writer_request] = requests
+            assert (
+                _json(writer_request)["system_instruction"] == sent_expression["system_instruction"]
+            )
+    finally:
+        providers._prompt.cache_clear()
 
 
 @pytest.mark.parametrize(

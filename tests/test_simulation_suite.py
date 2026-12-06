@@ -413,7 +413,8 @@ def test_12_long_context_100_turns_and_budget(tmp_path):
                 ),
             )
             await asyncio.gather(*svc.tasks)
-            assert store.generation(sid, gen["id"])["status"] == "committed"
+            finished = store.generation(sid, gen["id"])
+            assert finished["status"] == "committed" and finished["api_calls"] <= 2
 
     asyncio.run(go())
     final_view = store.session(s0["id"])

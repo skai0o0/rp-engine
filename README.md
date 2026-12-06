@@ -7,7 +7,7 @@ Vertical slice nhập vai tiếng Việt chạy cục bộ. Bản hiện tại g
 ### V0.6 (Level 9: Client Presentation & Creator Studio)
 - **Dual Presentation (`Adventure` ↔ `Story`) & 3-tier Visibility (`presentation.py`):** chuyển mượt giữa bảng điều khiển thám hiểm `#10151E` và chế độ đọc tiểu thuyết `#211814` với `0` API call; backend lọc chặt dữ liệu ở `player` / `author` / `debug` (`GET /api/v1/sessions/{id}/presentation?scope=...`).
 - **Tương tác thế giới & Hành động gợi ý (`world-views.tsx`):** Bản đồ SVG nối phòng bấm di chuyển qua engine (không teleport), Đồ thị quan hệ, Quest Checklist, Memory Album và gợi ý hành động `0` LLM call, cùng tùy chọn TTS trình duyệt & Portrait fallback.
-- **Creator Studio (`creator-studio.tsx`, `worlds.py`):** tạo, xuất/xóa thế giới riêng vào thư mục cục bộ (`POST/DELETE /api/v1/worlds`, `RP_CUSTOM_WORLDS_DIR`), nhập `char-v2`/`world-v2` JSON, đổi tên phiên (`POST /sessions/{id}/rename`) và chọn model Cognition, Expression.
+- **Creator Studio (`creator-studio.tsx`, `worlds.py`):** tạo, xuất/xóa thế giới riêng vào thư mục cục bộ (`POST/DELETE /api/v1/worlds`, `RP_CUSTOM_WORLDS_DIR`), nhập `char-v2`/`world-v2` JSON, đổi tên phiên và chọn model Cognition, Expression. Gói cục bộ có bản xem trước, phiên bản, SHA-256 và tải JSON trong tab **Cộng đồng & Xuất bản**. Gói xuất chỉ chứa dữ liệu thiết kế thế giới và tham chiếu tài nguyên công khai.
 
 ### V0.5 (Level 8: Advanced Context Control — ACC)
 - **Unified Injection Registry & Presets (`acc.py`, `data/acc/presets.json`):** hợp nhất Lorebook, Author's Note, Style, Example Dialogue theo 3 mức (`automatic` mặc định tắt, `advanced`, `expert`), kiểm tra an toàn chống code execution/ReDoS và phân tách trust boundary `untrusted_data` (`allow_core_prompt_override: false`).
@@ -23,7 +23,7 @@ Vertical slice nhập vai tiếng Việt chạy cục bộ. Bản hiện tại g
 - **Đa thế giới & Character Packs (`worlds.py`):** tích hợp sẵn `Ngôi nhà chung` (`house.json`) và `Quán cà phê chiều mưa` (`worlds/cafe_rain.json`), hỗ trợ nạp thêm gói JSON từ `RP_WORLDS_DIR` và API `GET /api/v1/worlds`.
 - **Vật phẩm, âm lượng & NPC Agency:** hỗ trợ `take`/`drop`/`use` (nhặt chìa khóa mở cửa khóa), `interact` (`resolve_physical_agency` để NPC từ chối tiếp xúc ép buộc), và nhận thức `whisper` / `normal` / `shout` + trạng thái `awake` / `busy` / `sleeping`.
 - **Hybrid Memory RAG & nén ký ức dài hạn:** FTS5 BM25 và sqlite-vec lưu trong SQLite theo nhánh và NPC, gộp kết quả bằng RRF. ACL xác định corpus của từng NPC trước khi xếp hạng. Mặc định dùng E5-small ONNX INT8 384 chiều từ cache, với fallback hash cục bộ 256 chiều. `Context Budget Manager (L0–L4)` và `compress_old_memories` quản lý bộ nhớ dài hạn.
-- **Living World DES & Chuỗi niềm tin (`Provenance`):** sự kiện nền và mục tiêu NPC tiến triển theo `World Clock` với 0 LLM call; niềm tin lưu `source_chain` và kiểm chứng mâu thuẫn với `world_truths`.
+- **Living World DES & Chuỗi niềm tin (`Provenance`):** lịch hoạt động và cơ hội trong cảnh tiến triển theo `World Clock` với 0 LLM call. Attention lọc kích thích theo tầm nhận biết và chú ý của NPC. Thế giới có thể cho phép khám phá thực thể theo vùng. `EntityProposal` đi qua bước Cognition hiện có, được kiểm duyệt và lưu theo nhánh. Thói quen, trait, quan hệ, niềm tin và cảm xúc cập nhật theo nhịp riêng, với Core Identity ổn định.
 - **Quản lý phiên, 3 chế độ Retry & Benchmark:** `GET/DELETE /api/v1/sessions`, `export`/`import`, thử lại theo chế độ `expression` (S2), `decision` (S1) hoặc `full` (S0), cùng các ca kiểm thử mô phỏng và báo cáo benchmark offline.
 
 ### V0.2
@@ -130,12 +130,18 @@ Chạy từ thư mục gốc với Python trong venv.
 ```bash
 .venv/bin/python -m scripts.benchmark --inprocess
 .venv/bin/python -m scripts.benchmark --ablation --runs 1 --blind-output .runtime/benchmark-blind.json
+.venv/bin/python -m scripts.benchmark_knowledge
+.venv/bin/python -m scripts.benchmark_rag --embedding local
 ```
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.benchmark --inprocess
 .\.venv\Scripts\python.exe -m scripts.benchmark --ablation --runs 1 --blind-output .runtime/benchmark-blind.json
+.\.venv\Scripts\python.exe -m scripts.benchmark_knowledge
+.\.venv\Scripts\python.exe -m scripts.benchmark_rag --embedding local
 ```
+
+`benchmark_knowledge` dùng truy vấn giữ riêng ở `tests/cognitive_knowledge/retrieval_cases.json`. Tập nhỏ hiện truy xuất đúng 4/4 nhãn tiếng Anh và 3/4 nhãn tiếng Việt trong top 3. Truy vấn tiếng Việt về hoãn lịch lịch sự chưa trả về ID mục tiêu. Hai ca âm tính đều giữ đúng bộ lọc metadata. Điểm chấm đối thoại của người đánh giá đang chờ.
 
 Ablation chạy cùng 9 lượt cho cả 5 cấu hình Core và 5 cấu hình Level 7, mỗi lượt tối đa 2 lần gọi model. Các đối chứng model-only dùng snapshot thế giới ban đầu và ghi nhận `model_output`. Level 7 chạy qua API in-process với ACL và Boundary Resolver luôn hoạt động. Cấu hình B–D khớp từ khóa trên từng nhóm bản ghi đã duyệt. Cấu hình E và Core 5 dùng chung runtime đầy đủ. Bộ case gồm kịch bản vàng, cách ly sau cửa khóa, vật phẩm và agency tại quán cà phê, cùng các câu kiểm thử ngữ dụng tiếng Việt giữ riêng dưới `tests/cognitive_knowledge/`.
 

@@ -248,8 +248,15 @@ export type CommunityWorldPackage = {
   tags: string[];
   plugins_recommended: string[];
   published: boolean;
+  version?: string;
   actor_count: number;
   location_count: number;
+};
+export type WorldPackage = Record<string, unknown> & {
+  package_manifest: { id: string; version: string; content_hash: string };
+};
+export type WorldPackagePublish = {
+  author: string; description: string; tags: string[]; version: string; reviewed_hash: string;
 };
 export type PresentationView = {
   session_id: string;
@@ -389,7 +396,7 @@ export type AccPreview = {
   enabled: boolean;
   mode: string;
   profile_version: number;
-  view_scope: "player" | "debug";
+  view_scope: VisibilityScope;
   cognition: {
     tokens_est: number;
     active_entry_ids: string[];
@@ -497,10 +504,12 @@ export type InspectorDecision = {
   utility_score: number;
   speaker_score: number;
   memory_ids: string[];
+  evidence_ids?: string[];
   reference_ids?: string[];
   applied_emotion_deltas: Record<string, number>;
 };
 export type InspectorData = {
+  scope: VisibilityScope;
   world_id?: string;
   genre?: string;
   acc?: AccConfig;
@@ -526,6 +535,10 @@ export type InspectorData = {
   last_decision: InspectorDecision[];
   last_metrics: {
     elapsed_ms?: number;
+    lifecycle?: {
+      stages: string[];
+      hooks: { name: string; stage: string; action_id?: string; kind?: string; outcome?: string }[];
+    };
     cognition?: Record<string, unknown>;
     expression?: Record<string, unknown>;
     knowledge?: LastKnowledge;
@@ -559,6 +572,8 @@ const safeErrors: Record<string, string> = {
   acc_cognition_invalidated: "Cấu hình Cognition ACC đã thay đổi; cần dùng chế độ Toàn lượt (S0) để thử lại.",
   builtin_world_protected: "Không thể chỉnh sửa hoặc xóa thế giới tích hợp sẵn.",
   invalid_world_pack: "Dữ liệu thế giới hoặc thẻ nhân vật chưa hợp lệ.",
+  package_review_stale: "Nội dung thế giới đã thay đổi. Xem lại gói trước khi lưu.",
+  package_version_exists: "Phiên bản này đã được lưu. Hãy chọn số phiên bản mới.",
   invalid_model_profile: "Model đã chọn không có trong danh sách của máy chủ.",
   scope_forbidden: "Quyền hiển thị yêu cầu vượt quá giới hạn máy chủ đang cấu hình.",
   unsafe_asset: "Tệp hình ảnh không hợp lệ, vượt quá 350 KB hoặc chứa mã nguy hiểm.",
@@ -763,7 +778,8 @@ export const api = {
     requestJson<{ world: Record<string, unknown> }>("worlds", { body }),
   importWorld: (payload: Record<string, unknown>) =>
     requestJson<{ world: Record<string, unknown> }>("worlds/import", { body: { payload } }),
-  exportWorld: (id: string) => requestJson<Record<string, unknown>>(`worlds/${encodeURIComponent(id)}/export`),
+  exportWorld: (id: string, version = "1.0.0") =>
+    requestJson<WorldPackage>(`worlds/${encodeURIComponent(id)}/export?version=${encodeURIComponent(version)}`),
   deleteWorld: (id: string) =>
     requestJson<{ deleted: boolean; id: string }>(`worlds/${encodeURIComponent(id)}`, { method: "DELETE" }),
   sessions: (signal?: AbortSignal) =>
@@ -823,7 +839,7 @@ export const api = {
       expected_state_version: number;
     }
   ) => requestJson<Session>(`${sessionPath(id)}/acc`, { body }).then(parseSession),
-  previewAcc: (id: string, body: { draft_text?: string; view_scope?: "player" | "debug" }) =>
+  previewAcc: (id: string, body: { draft_text?: string; view_scope?: VisibilityScope }) =>
     requestJson<AccPreview>(`${sessionPath(id)}/acc/preview`, { body }),
   assets: (params?: { world_id?: string; entity_id?: string }, signal?: AbortSignal) => {
     const query = new URLSearchParams();
@@ -864,7 +880,7 @@ export const api = {
     requestJson<{ packages: CommunityWorldPackage[] }>("community/worlds", { signal }),
   publishWorld: (
     worldId: string,
-    body: { author?: string; description?: string; tags?: string[] }
+    body: WorldPackagePublish
   ) =>
     requestJson<{ package: Record<string, unknown> }>(
       `worlds/${encodeURIComponent(worldId)}/publish`,

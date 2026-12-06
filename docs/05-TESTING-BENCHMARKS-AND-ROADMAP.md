@@ -162,34 +162,42 @@ Các ô đánh dấu dưới đây liệt kê phạm vi đặc tả V1. Trạng 
 Memory RAG đã qua kiểm thử offline với index SQLite theo nhánh/NPC, snapshot cố định theo retry và rebuild khi đổi profile embedding. `python -m scripts.benchmark_rag` so cùng 61 ký ức và 4 truy vấn, mỗi truy vấn lặp 20 lần. Local hash 256 chiều và E5-small ONNX INT8 384 chiều đều giữ danh sách top-5 giữa hai đường truy xuất, đạt 2/2 nhãn hồi tưởng và 0 lỗi ACL. Số liệu độ trễ của fixture nhỏ chỉ mô tả lần đo cục bộ. Báo cáo tách lần đồng bộ lạnh và lần đọc index đã có.
 
 ### Phase 5 — Living World (6 hạng mục)
-- [ ] World Clock
-- [ ] Activity Scheduler
-- [ ] Attention System
-- [ ] Narrative Director
-- [ ] Character Development
-- [ ] Dynamic Entities
+- [x] World Clock
+- [x] Activity Scheduler
+- [x] Attention System
+- [x] Narrative Director
+- [x] Character Development
+- [x] Dynamic Entities
 
-**Tiêu chuẩn hoàn thành (DoD & Exit Gate):** Tiến triển hoạt động nền theo mô phỏng sự kiện rời rạc (`DES`) không tốn LLM call; phát sinh thực thể động qua `EntityProposal` có kiểm duyệt; biến đổi nhân vật theo 4 tầng tốc độ; vượt qua `Causality Test` và `Personality Consistency Test`.
+**Tiêu chuẩn hoàn thành (DoD & Exit Gate):** Tiến triển hoạt động nền theo mô phỏng sự kiện rời rạc (`DES`) không tốn LLM call; phát sinh thực thể động qua `EntityProposal` có kiểm duyệt; biến đổi nhân vật theo 5 nhóm tốc độ trong [02 §3](02-ARCHITECTURE-AND-LIFECYCLE.md#chặng-07--event-bus-state-reducer--persistence-kernel-state-memory); vượt qua `Causality Test` và `Personality Consistency Test`.
+
+Kiểm thử offline ở `tests/test_round2_living_world.py` bao phủ attention, lịch cơ hội, quyết định tham gia hội thoại, identity qua 240 lần thực hiện, duyệt thực thể, nhánh, retry và restart. Các ca nhân quả và tính nhất quán nằm trong bộ mô phỏng MVP.
 
 ### Phase 6 — Production (5 hạng mục)
 - [ ] Context Budget Manager
 - [ ] Prompt Versioning
-- [ ] Trace Inspector
-- [ ] Regression Test Suite
+- [x] Trace Inspector
+- [x] Regression Test Suite
 - [ ] Performance Optimization
 
 **Tiêu chuẩn hoàn thành (DoD & Exit Gate):** `Context Budget Manager` vận hành ổn định 5 khối tối ưu prompt caching và phân tầng `L0–L4`; UI `Trace Inspector` + `State Inspector` hoàn chỉnh; hoàn tất `Long Context Test` (`100+` turns) và báo cáo đầy đủ **Ablation Benchmark (5 cấu hình × 7 chỉ số)**.
+
+Soak offline commit 101 lượt trên cùng nhánh. Kiểm tra từng lượt giới hạn 2 call và kiểm tra cuối phiên giữ ký ức lượt 5 cho Bella. Ablation mock đo 9 lượt ở mỗi cấu hình Core 1–5 và Level 7 A–E. Core 1–4 trả kết quả mô hình, Core 5 và Level 7 A–E commit 9/9 lượt. Báo cáo tạo 84 mẫu đối thoại ẩn cấu hình, với điểm người chấm và chi phí live đang chờ.
+
+Chạy cùng tập MVP ở hai cấu hình `--mvp-plugins=all-on` và `--mvp-plugins=all-off`. Mỗi cấu hình đạt 76 test và 8 subtest trên `test_api`, `test_decision`, `test_memory`, `test_memory_index`, `test_parser`, `test_properties`, `test_service`, `test_simulation_suite`, `test_store` và `test_world`. Mỗi tên là một file trong `tests/`. Production build và kiểm thử trình duyệt dùng backend mock cục bộ.
 
 ### Phase 7 — Level 7: Cognitive Knowledge & Interpretation Engine (6 hạng mục)
 Triển khai sau `Milestone V0.1` (hoặc song song từ Phase 4+), tuân thủ `ADR-010` và đặc tả đầy đủ tại [08-LEVEL7-COGNITIVE-KNOWLEDGE.md](08-LEVEL7-COGNITIVE-KNOWLEDGE.md):
 - [ ] Phase 1 (L7): Ontology, Policybook, schemas, exact resolver.
 - [ ] Phase 2 (L7): Genrebook, Vietnamese Culturebook, các mẫu tình huống và contrastive examples nhỏ.
-- [ ] Phase 3 (L7): Cognitive Knowledge Router và retrieval song ngữ có metadata filtering.
+- [x] Phase 3 (L7): Cognitive Knowledge Router và retrieval song ngữ có metadata filtering.
 - [ ] Phase 4 (L7): Character Appraisal Profile, DeepSeek proposal contract, local appraisal reducer.
 - [ ] Phase 5 (L7): Execution contract, tích hợp Gemma và semantic validation.
 - [ ] Phase 6 (L7): Versioned knowledge, retry, trace inspector, benchmark và mở rộng dataset.
 
 **Tiêu chuẩn hoàn thành (DoD & Exit Gate):** Khởi đầu bằng **100–200 record `vi-VN` đã duyệt** (ưu tiên ngữ dụng Việt, nhầm lẫn observation vs inference, ranh giới đồng thuận); ngân sách `600–1,200` tokens nằm gọn trong `8,000` input tokens của DeepSeek và `additional_llm_calls == 0`; `Boundary Resolver` độc lập không suy ra quyền từ genre/cảm xúc; tách biệt hoàn toàn `reference_ids` khỏi `evidence_ids` và loại tập `tests/cognitive_knowledge/` khỏi chỉ mục retrieval; vượt qua **16 nhóm kiểm thử Level 7** (`08-LEVEL7 §20.1`) và hoàn tất **Level 7 Ablation Suite (Configs A–E)**.
+
+Tập giữ riêng gồm 10 truy vấn, 5 mỗi ngôn ngữ. Recall@3 theo ID mục tiêu đạt 4/4 ở tiếng Anh và 3/4 ở tiếng Việt. MRR@3 lần lượt là `1,00` và `0,75`. Hai ca sai loại sự kiện giữ đúng bộ lọc. Ca kiểm thử đối chứng kiểm tra cả NPC, sự kiện, thể loại, tri thức đã biết và thế giới trước khi xếp hạng. Kết quả dùng kho `0.4.1`; pilot live và Marketplace tiếp tục nằm ngoài đợt nghiệm thu này.
 
 ### Phase 8 — Level 8: Advanced Context Control / ACC (5 hạng mục)
 Triển khai cuối cùng để khép kín toàn bộ bộ tính năng phía server, tuân thủ `ADR-011` và đặc tả tại [09-LEVEL8-ADVANCED-CONTEXT-CONTROL.md](09-LEVEL8-ADVANCED-CONTEXT-CONTROL.md):

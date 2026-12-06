@@ -160,6 +160,8 @@
     "title": "Lời xin lỗi muộn kèm lý do gia đình",
     "summary": "Người nghe thường cân bằng giữa lo lắng cho hoàn cảnh và nhu cầu cần thời gian nguôi giận.",
     "triggers": ["xin lỗi", "hôm qua", "mẹ", "nhập viện", "không đến"],
+    "retrieval_terms_en": ["apology for missing a meeting", "sorry I could not come", "family medical emergency", "mother taken to hospital"],
+    "retrieval_filters": {"event_kinds": ["say"]},
     "event_kinds": ["say"],
     "questions": ["Lời giải thích vừa hợp tình vừa vẫn chưa kiểm chứng hoàn toàn?"],
     "interpretations": [

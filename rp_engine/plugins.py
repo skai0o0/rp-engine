@@ -134,8 +134,6 @@ def normalize_plugins_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         mod: bool(raw_mods.get(mod, enabled if not raw_mods else False))
         for mod in ALL_PLUGIN_MODULES
     }
-    if enabled and not any(modules.values()):
-        modules = {mod: True for mod in ALL_PLUGIN_MODULES}
     return {"enabled": enabled, "modules": modules}
 
 

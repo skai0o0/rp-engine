@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from .acc import DEFAULT_ACC_LIMITS, cognition_acc_hash, compile_acc_stage, default_acc_config
 from .budget import apply_cognition_budget, apply_expression_budget, compress_old_memories
-from .config import policy_versions_summary
+from .config import load_engine_config, policy_versions_summary
 from .contracts import (
     CognitiveProposal,
     EditTurnRequest,
@@ -22,7 +22,9 @@ from .contracts import (
     RetryRequest,
     TurnRequest,
 )
+from .development import advance_development
 from .knowledge import get_knowledge_status
+from .lifecycle import APIBudgetGuard, EventBus, HookName, HookNotice, HookObservers, SemanticEvent
 from .memory import (
     apply_memory_decay,
     embedding_status,
@@ -32,8 +34,8 @@ from .memory import (
 )
 from .parser import parse_free_text
 from .plugins import advance_gameplay_plugins
+from .providers import HostedProvider, ProviderError
 from .providers import ModelResult as Result
-from .providers import ProviderError
 from .simulation import (
     advance_needs,
     apply_emotion_decay,
@@ -48,6 +50,7 @@ from .world import (
     project_turn,
     public_scene,
     room_items_view,
+    validate_cognition,
 )
 from .worlds import world_for_state
 
@@ -66,6 +69,12 @@ class MockBackend:
 
     def __init__(self, model_ids: tuple[str, str] | None = None):
         self.model_ids = model_ids
+
+    def pin_prompts(self, saved: dict[str, str] | None) -> tuple["MockBackend", dict[str, str]]:
+        versions = {"cognition": "mock-v1", "expression": "mock-v1"}
+        if saved and saved != versions:
+            raise ProviderError("prompt_version_unavailable")
+        return self, versions
 
     async def cognize(self, context: dict) -> Result:
         await asyncio.sleep(0.04)
@@ -128,6 +137,7 @@ def _metrics(data: dict) -> dict:
         "elapsed_ms",
         "cost",
         "cost_usd",
+        "prompt_version",
     }
     token_keys = {
         "input_tokens",
@@ -548,11 +558,13 @@ class TurnService:
         deadline: float = 65.0,
         *,
         backend_for_turn: Callable[[], Backend] | None = None,
+        hooks: HookObservers | None = None,
     ):
         self.store = store
         self.backend = backend
         self.backend_for_turn = backend_for_turn
         self.deadline = deadline
+        self.hooks = {name: tuple(observers) for name, observers in (hooks or {}).items()}
         self.tasks: dict[asyncio.Task, tuple[str, str]] = {}
         self._cancelled_gens: set[str] = set()
         self._private_thoughts: dict[str, list[str]] = {}
@@ -595,17 +607,16 @@ class TurnService:
                     world_for_state(base_state),
                     base_state,
                     default_target=req.default_target,
+                    private_thoughts=ephemeral_thoughts,
                 )
             else:
                 parsed = [segment.model_dump(exclude_none=True) for segment in (req.segments or [])]
+            segments = []
             for seg in parsed:
-                if (
-                    seg.get("kind") == "thought"
-                    and isinstance(seg.get("text"), str)
-                    and (txt := seg["text"].strip())
-                ):
+                if seg.get("kind") != "thought" and seg.get("modality") != "thought":
+                    segments.append(seg)
+                elif isinstance(seg.get("text"), str) and (txt := seg["text"].strip()):
                     ephemeral_thoughts.append(txt)
-            segments = [seg for seg in parsed if seg.get("kind") != "thought"]
         else:
             segments = []
         if not segments and (effective_retry_of is None or edit_of is not None):
@@ -654,6 +665,7 @@ class TurnService:
                     effective_retry_of,
                     retry_mode,
                     recompile_acc,
+                    is_edit=edit_of is not None,
                     exclude_action_ids=exclude_action_ids,
                     decision_seed=decision_seed,
                     decision_temperature=decision_temperature,
@@ -679,6 +691,7 @@ class TurnService:
             return self.store.generation(session_id, gen_id)
         finally:
             self._cancelled_gens.discard(gen_id)
+            self._private_thoughts.pop(gen_id, None)
 
     async def close(self) -> None:
         inflight = self.tasks.copy()
@@ -688,6 +701,7 @@ class TurnService:
             await asyncio.gather(*inflight, return_exceptions=True)
         # A task cancelled before its first instruction cannot handle cancellation itself.
         for session_id, gen_id in inflight.values():
+            self._private_thoughts.pop(gen_id, None)
             if self.store.generation(session_id, gen_id)["status"] == "running":
                 self.store.fail(session_id, gen_id, "interrupted")
 
@@ -701,15 +715,18 @@ class TurnService:
         retry_mode: str = "expression",
         recompile_acc: bool = False,
         *,
+        is_edit: bool = False,
         exclude_action_ids: list[str] | None = None,
         decision_seed: int | None = None,
         decision_temperature: float | None = None,
     ) -> None:
-        calls = 0
+        guard = APIBudgetGuard(load_engine_config()["api_budget"]["max_llm_calls_per_generation"])
         mark = monotonic()
         stage = "queued"
-        metrics: dict = {}
+        lifecycle = {"stages": [], "hooks": []}
+        metrics: dict = {"lifecycle": lifecycle}
         budget_metrics: dict = {}
+        phase = "TURN_START"
 
         def report(next_stage: str) -> None:
             nonlocal stage
@@ -717,24 +734,79 @@ class TurnService:
             metrics["elapsed_ms"] = int((monotonic() - mark) * 1000)
             if budget_metrics:
                 metrics["budget"] = dict(budget_metrics)
-            self.store.progress(session_id, gen_id, stage=stage, api_calls=calls, metrics=metrics)
+            self.store.progress(
+                session_id, gen_id, stage=stage, api_calls=guard.calls, metrics=metrics
+            )
+
+        def advance(next_phase: str, next_stage: str | None = None) -> None:
+            nonlocal phase
+            phase = next_phase
+            lifecycle["stages"].append(phase)
+            report(next_stage or stage)
+
+        def hook(name: HookName, action: dict | None = None) -> None:
+            metadata = action or {}
+            notice = HookNotice(
+                session_id,
+                gen_id,
+                phase,
+                metadata.get("id"),
+                metadata.get("kind"),
+                metadata.get("outcome"),
+            )
+            lifecycle["hooks"].append(
+                {
+                    "name": name,
+                    "stage": phase,
+                    **(
+                        {"action_id": notice.action_id, "kind": notice.action_kind}
+                        if notice.action_id
+                        else {}
+                    ),
+                    **({"outcome": notice.outcome} if notice.outcome else {}),
+                }
+            )
+            for observer in self.hooks.get(name, ()):
+                observer(notice)
 
         code = "internal_error"
         try:
             async with asyncio.timeout(self.deadline):
                 ephemeral_thoughts = self._private_thoughts.pop(gen_id, [])
+                snapshot = self.store.base_checkpoint(session_id, gen_id)
+                base = snapshot["state"]
+                source = self.store.generation(session_id, retry_of) if retry_of else {}
+                if isinstance(backend, (HostedProvider, MockBackend)):
+                    saved_versions = (
+                        None
+                        if is_edit
+                        else (
+                            (source.get("plan") or {}).get("prompt_versions")
+                            or (source.get("metrics") or {}).get("prompt_versions")
+                        )
+                    )
+                    backend, versions = backend.pin_prompts(saved_versions)
+                    metrics["prompt_versions"] = versions
+                    metrics["prompt_version_source"] = (
+                        "checkpoint"
+                        if saved_versions
+                        else "legacy_current"
+                        if retry_of and not is_edit
+                        else "profile"
+                    )
+                advance("TURN_START")
                 session_snap = self.store.session(session_id)
                 active_branch_id = session_snap["branch_id"]
                 active_acc = session_snap["state"].get("acc")
                 if retry_of is None or retry_mode == "full":
+                    advance("INPUT_RECEIVED")
                     effective_segments = segments
                     if retry_of is not None:
                         saved = self.store.generation(session_id, gen_id)
                         effective_segments = saved.get("input_segments")
                         if not effective_segments:
                             raise TurnError("retry_unavailable")
-                    snapshot = self.store.base_checkpoint(session_id, gen_id)
-                    base = snapshot["state"]
+                    advance("CONTEXT_BUILD")
                     retrieval = metrics["memory_retrieval"] = []
                     memory_ranker = self.store.memory_index.for_snapshot(
                         snapshot["branch_id"],
@@ -750,19 +822,35 @@ class TurnService:
                         effective_segments,
                         branch_id=active_branch_id,
                         memory_ranker=memory_ranker,
+                        action_observer=hook,
                     )
-                    if cognitive_context["actors"]:
+                    if cognitive_context["actors"] or cognitive_context.get("entity_requests"):
+                        advance("BEFORE_COGNITION")
                         budgeted_cog, cog_budget = apply_cognition_budget(cognitive_context)
                         budget_metrics.update(cog_budget)
-                        calls += 1
-                        report("cognition")
+                        hook("before_cognition")
+                        guard.reserve()
+                        advance("COGNITION", "cognition")
                         reply = await backend.cognize(budgeted_cog)
                         metrics["cognition"] = _metrics(reply.metrics)
-                        report("decision")
+                        advance("AFTER_COGNITION", "decision")
+                        hook("after_cognition")
                         proposal = CognitiveProposal.model_validate(reply.payload).model_dump()
                     else:
-                        report("decision")
+                        advance("AFTER_COGNITION", "decision")
                         proposal = {"candidates": []}
+                    validate_cognition(projected, proposal)
+                    self.store.save_cognition_checkpoint(
+                        session_id,
+                        gen_id,
+                        {
+                            "projected": projected,
+                            "proposal": proposal,
+                            "acc_cognition_hash": cognition_acc_hash(base.get("acc") or {}),
+                            "prompt_versions": metrics.get("prompt_versions"),
+                        },
+                    )
+                    advance("SIMULATION", "decision")
                     new_state, expression = plan_turn(
                         projected, cognitive_context, proposal, memory_ranker=memory_ranker
                     )
@@ -771,16 +859,18 @@ class TurnService:
                         "expression": expression,
                         "proposal": proposal,
                         "acc_cognition_hash": cognition_acc_hash(base.get("acc") or {}),
+                        "prompt_versions": metrics.get("prompt_versions"),
                     }
                     self.store.save_plan(session_id, gen_id, plan)
                 elif retry_mode == "decision":
                     saved = self.store.generation(session_id, gen_id)
-                    old_plan = saved.get("plan")
+                    old_plan = source.get("plan") or {}
+                    checkpoint = self.store.cognition_checkpoint(session_id, gen_id)
                     effective_segments = saved.get("input_segments")
-                    if not old_plan or not effective_segments or "proposal" not in old_plan:
+                    if checkpoint is None and (
+                        not effective_segments or "proposal" not in old_plan
+                    ):
                         raise TurnError("retry_unavailable")
-                    snapshot = self.store.base_checkpoint(session_id, gen_id)
-                    base = snapshot["state"]
                     retrieval = metrics["memory_retrieval"] = []
                     memory_ranker = self.store.memory_index.for_snapshot(
                         snapshot["branch_id"],
@@ -789,7 +879,7 @@ class TurnService:
                         world_for_state(base),
                         trace=retrieval,
                     )
-                    old_hash = old_plan.get("acc_cognition_hash", "")
+                    old_hash = (checkpoint or old_plan).get("acc_cognition_hash", "")
                     if recompile_acc:
                         current_acc = active_acc or default_acc_config()
                         if cognition_acc_hash(current_acc) != old_hash:
@@ -800,13 +890,23 @@ class TurnService:
                         and old_plan["state"].get("acc") is not None
                     ):
                         base["acc"] = deepcopy(old_plan["state"]["acc"])
-                    projected, cognitive_context = project_turn(
-                        base,
-                        effective_segments,
-                        branch_id=active_branch_id,
-                        memory_ranker=memory_ranker,
-                    )
-                    report("decision")
+                    if checkpoint is not None:
+                        projected = checkpoint["projected"]
+                        if recompile_acc:
+                            projected["acc"] = deepcopy(base["acc"])
+                        proposal = checkpoint["proposal"]
+                        cognitive_context = {}
+                    else:
+                        advance("CONTEXT_BUILD")
+                        projected, cognitive_context = project_turn(
+                            base,
+                            effective_segments,
+                            branch_id=active_branch_id,
+                            memory_ranker=memory_ranker,
+                            action_observer=hook,
+                        )
+                        proposal = old_plan["proposal"]
+                    advance("SIMULATION", "decision")
                     excludes = list(exclude_action_ids or [])
                     if not excludes:
                         excludes = [
@@ -821,7 +921,7 @@ class TurnService:
                     new_state, expression = plan_turn(
                         projected,
                         cognitive_context,
-                        old_plan["proposal"],
+                        proposal,
                         exclude_action_ids=excludes,
                         decision_seed=eff_seed,
                         decision_temperature=decision_temperature,
@@ -832,15 +932,18 @@ class TurnService:
                     plan = {
                         "state": new_state,
                         "expression": expression,
-                        "proposal": old_plan["proposal"],
-                        "acc_cognition_hash": cognition_acc_hash(base.get("acc") or {}),
+                        "proposal": proposal,
+                        "acc_cognition_hash": old_hash,
+                        "prompt_versions": metrics.get("prompt_versions"),
                     }
+                    self.store.save_plan(session_id, gen_id, plan)
                 else:
                     plan = self.store.generation(session_id, gen_id).get("plan")
                     if not plan:
                         raise TurnError("retry_unavailable")
 
-                # No transcript, full world payload, or deterministic disclosure sent to writer.
+                advance("BEFORE_EXPRESSION")
+                # Only settled, scoped steps go to the writer.
                 expression = plan["expression"]
                 if kn := expression.get("knowledge"):
                     metrics["knowledge"] = {
@@ -941,14 +1044,16 @@ class TurnService:
                     budget_metrics["trimmed_layers"] = (
                         budget_metrics.get("trimmed_layers", 0) + exp_budget["trimmed_layers"]
                     )
-                    calls += 1
-                    report("expression")
+                    hook("before_expression")
+                    guard.reserve()
+                    advance("EXPRESSION", "expression")
                     reply = await backend.express(writer_context)
                     metrics["expression"] = _metrics(reply.metrics)
-                    report("validation")
+                    advance("AFTER_EXPRESSION", "validation")
+                    hook("after_expression")
                     written = ExpressionOutput.model_validate(reply.payload)
                 else:
-                    report("validation")
+                    advance("AFTER_EXPRESSION", "validation")
                     written = ExpressionOutput(messages=[])
                 batch = render_batch(
                     expression,
@@ -982,23 +1087,65 @@ class TurnService:
                         visible_idx += 1
                     else:
                         npc_texts[step["step_id"]] = msg.text
-                base_clock = int(
-                    self.store.base_state(session_id, gen_id)["state"].get("clock_seconds", 0)
-                )
-                elapsed_seconds = max(0, int(committed_state.get("clock_seconds", 0)) - base_clock)
+                base_clock = int(base.get("clock_seconds", 0))
+                end_clock = int(committed_state.get("clock_seconds", 0))
+                elapsed_seconds = end_clock - base_clock
                 world = world_for_state(committed_state)
                 ensure_simulation_state(world, committed_state)
+                commit_events = list(expression.get("commit_events") or [])
                 for step in expression["steps"]:
-                    sid = step["step_id"]
-                    if text_spoken := npc_texts.get(sid):
+                    speaker_id = step["speaker_id"]
+                    commit_events.append(
+                        {
+                            "id": step["step_id"],
+                            "turn": committed_state["turn"],
+                            "world_clock": end_clock,
+                            "actor_id": speaker_id,
+                            "kind": "npc_say",
+                            "location": committed_state["positions"].get(speaker_id, ""),
+                            "payload": {
+                                "channel": "speech",
+                                "modality": "performed",
+                                "intent": step.get("intent"),
+                                "target_id": (step.get("pronouns") or {}).get("target_id", "user"),
+                            },
+                            "witnesses": list(
+                                dict.fromkeys([speaker_id, *(step.get("audience_ids") or [])])
+                            ),
+                        }
+                    )
+
+                def reduce_npc_speech(event: SemanticEvent) -> None:
+                    if text_spoken := npc_texts.get(event.id):
                         propagate_npc_beliefs(
                             world,
                             committed_state,
-                            speaker_id=step["speaker_id"],
-                            audience_ids=list(step.get("audience_ids") or []),
-                            step_id=sid,
+                            speaker_id=event.actor_id,
+                            audience_ids=event.witnesses,
+                            step_id=event.id,
                             text=text_spoken,
                         )
+
+                advance("STATE_COMMIT")
+                hook("before_commit")
+                if committed_state["turn"] != base["turn"] + 1 or elapsed_seconds < 0:
+                    raise TurnError("invalid_state_delta")
+                held_items = [
+                    item
+                    for items in committed_state.get("inventory", {}).values()
+                    for item in items
+                ]
+                if len(held_items) != len(set(held_items)) or set(held_items).intersection(
+                    committed_state.get("item_locations", {})
+                ):
+                    raise TurnError("invalid_state_delta")
+                bus = EventBus(
+                    commit_events,
+                    turn=committed_state["turn"],
+                    base_clock=base_clock,
+                    end_clock=end_clock,
+                )
+                bus.dispatch({"npc_say": reduce_npc_speech})
                 recalled_ids = [
                     mid
                     for mids in (expression.get("memory_ids") or {}).values()
@@ -1015,31 +1162,30 @@ class TurnService:
                 )
                 apply_emotion_decay(world, committed_state, elapsed_seconds)
                 advance_needs(committed_state, elapsed_seconds)
+                advance_development(world, committed_state, bus.events)
                 apply_memory_decay(committed_state, elapsed_seconds)
                 compress_old_memories(committed_state)
-                commit_events = list(expression.get("commit_events") or [])
-                for step in expression["steps"]:
-                    sid = step["step_id"]
-                    speaker_id = step["speaker_id"]
-                    commit_events.append(
-                        {
-                            "id": sid,
-                            "turn": committed_state["turn"],
-                            "world_clock": committed_state["clock_seconds"],
-                            "actor_id": speaker_id,
-                            "kind": "npc_say",
-                            "location": committed_state["positions"].get(speaker_id, ""),
-                            "payload": {
-                                "intent": step.get("intent"),
-                                "target_id": (step.get("pronouns") or {}).get("target_id", "user"),
-                            },
-                            "witnesses": list(
-                                dict.fromkeys([speaker_id, *(step.get("audience_ids") or [])])
-                            ),
-                        }
-                    )
-                advance_gameplay_plugins(world, committed_state, commit_events)
-                self.store.finish(session_id, gen_id, committed_state, batch, events=commit_events)
+                advance_gameplay_plugins(
+                    world, committed_state, [event.model_dump() for event in bus.events]
+                )
+                self.store.finish(
+                    session_id,
+                    gen_id,
+                    committed_state,
+                    batch,
+                    events=bus.events,
+                    base_version=snapshot["version"],
+                )
+                try:
+                    hook("after_commit")
+                except Exception as exc:  # noqa: BLE001 - observers cannot undo S3
+                    log.error("After-commit hook failed for %s (%s)", gen_id, type(exc).__name__)
+                lifecycle["stages"].append("TURN_END")
+                metrics["elapsed_ms"] = int((monotonic() - mark) * 1000)
+                try:
+                    self.store.complete_lifecycle(session_id, gen_id, metrics)
+                except Exception as exc:  # noqa: BLE001 - S3 is already durable
+                    log.error("Could not save final lifecycle %s (%s)", gen_id, type(exc).__name__)
                 return
         except asyncio.CancelledError:
             code = "cancelled" if gen_id in self._cancelled_gens else "interrupted"
@@ -1062,7 +1208,7 @@ class TurnService:
         finally:
             self._private_thoughts.pop(gen_id, None)
         try:
-            report(stage)
+            advance("TURN_END")
         except Exception as exc:  # noqa: BLE001 - failure must still release the generation claim
             log.error("Could not save final progress %s (%s)", gen_id, type(exc).__name__)
         try:

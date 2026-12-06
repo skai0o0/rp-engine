@@ -50,7 +50,7 @@ svg { flex: none; }
   --surface: #1D2633;
   --raised: #243040;
   --border: #344154;
-  --control-border: #4A5A72;
+  --control-border: #667795;
   --ink: #E5EDF7;
   --muted: #9CAABD;
   --soft: #8594AA;
@@ -66,7 +66,7 @@ svg { flex: none; }
   --surface: #382923;
   --raised: #45332C;
   --border: #594438;
-  --control-border: #735849;
+  --control-border: #95735D;
   --ink: #F1DBC0;
   --muted: #BFA58C;
   --soft: #A78D76;
@@ -424,6 +424,7 @@ textarea::placeholder { color: var(--soft); opacity: 1; }
 .stage-metric-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--panel-muted); display: grid; gap: 3px; }
 .stage-metric-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: .82rem; }
 .stage-metric-top code { font-family: var(--mono); font-size: .75rem; color: var(--gold); overflow-wrap: anywhere; }
+.trace-stage-list { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 
 [role="tablist"] { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; scrollbar-width: thin; }
 [role="tab"] { position: relative; flex: none; }

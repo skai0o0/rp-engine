@@ -1092,7 +1092,7 @@ def preview_acc_context(
     state: dict[str, Any],
     *,
     draft_text: str | None = None,
-    view_scope: Literal["player", "debug"] = "debug",
+    view_scope: Literal["player", "author", "debug"] = "debug",
     branch_id: str | None = None,
 ) -> dict[str, Any]:
     """Local 0-LLM-call Prompt Inspector preview respecting private thought redaction & ACL."""

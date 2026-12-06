@@ -37,7 +37,7 @@ from rp_engine.worlds import load_world
 
 def test_01_dataset_schema_version_and_test_isolation():
     status = get_knowledge_status()
-    assert status["knowledge_version"] == "0.4.0"
+    assert status["knowledge_version"] == "0.4.1"
     assert status["policy_version"] == "epistemic_and_agency_v1"
     assert status["approved_count"] >= 120
 
@@ -428,7 +428,7 @@ def test_14_expression_fidelity_no_raw_knowledge_leak(tmp_path):
         assert "epistemic_and_agency_v1" not in writer_dump
 
         insp = c.get(f"/api/v1/sessions/{sid}/inspector").json()
-        assert insp["last_knowledge"]["knowledge_version"] == "0.4.0"
+        assert insp["last_knowledge"]["knowledge_version"] == "0.4.1"
         assert insp["last_knowledge"]["retrieved_reference_ids"]
 
 

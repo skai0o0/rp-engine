@@ -7,6 +7,7 @@ import random
 from unicodedata import normalize
 
 from .config import load_policy
+from .development import developed_actor
 from .knowledge import resolve_permission
 from .living import is_speaker_on_cooldown
 from .memory import fold_vi
@@ -220,7 +221,7 @@ def resolve_physical_agency(
     evidence: list[dict] | None = None,
 ) -> dict:
     """Resolve physical contact / agency actions via Level 7 BoundaryResolver."""
-    actor_cfg = world["actors"][npc_id]
+    actor_cfg = developed_actor(world, state, npc_id)
     genre_id = str(state.get("genre") or world.get("default_genre", "slice_of_life"))
     effective_evidence = list(evidence or [{"text": action_text}])
     perm = resolve_permission(
@@ -471,7 +472,7 @@ def arbitrate_speakers(
     }
     scored: list[dict] = []
     for npc_id, option, candidate in selected:
-        actor_cfg = world["actors"][npc_id]
+        actor_cfg = developed_actor(world, state, npc_id)
         is_preset = bool(option.get("is_preset", True))
         directly_addressed = bool(option.get("directly_addressed", True))
         open_count = sum(
@@ -499,6 +500,21 @@ def arbitrate_speakers(
             open_questions_count=open_count,
             on_cooldown=is_speaker_on_cooldown(state, npc_id),
         )
+        if not is_preset and not directly_addressed:
+            development = (state.get("character_development") or {}).get(npc_id) or {}
+            intent = option["intent"]
+            habit = (development.get("habits") or {}).get(intent, 0.0)
+            impulse = development.get("impulses") or {}
+            attention = (state.get("attention") or {}).get(npc_id) or {}
+            trait = {"reassure": "empathy", "listen": "patience"}.get(intent)
+            baseline = (world["actors"][npc_id].get("personality") or {}).get(trait, 0.5)
+            developed = (development.get("traits") or {}).get(trait, baseline)
+            adjustment = (
+                0.04 * habit + 0.05 * (developed - baseline)
+                + 0.02 * (impulse.get("engage", 0.0) - impulse.get("withdraw", 0.0))
+                + 0.02 * (attention.get("engagement", 0.0) - attention.get("distraction", 0.0))
+            )
+            speaker_score = round(max(0.0, min(1.0, speaker_score + adjustment)), 4)
         admitted = (
             is_preset
             or directly_addressed
@@ -550,7 +566,7 @@ def arbitrate_speakers(
                 world, state, npc_id, candidate, is_preset=item["is_preset"]
             )
             actor_rel = state.get("relationships", {}).get(npc_id) or {}
-            actor_cfg = world["actors"][npc_id]
+            actor_cfg = developed_actor(world, state, npc_id)
             actor_autonomy = float((actor_cfg.get("personality") or {}).get("autonomy", 0.5))
             boundaries_folded = " ".join(
                 fold_vi(str(b)) for b in (actor_cfg.get("boundaries") or [])
@@ -597,6 +613,7 @@ def arbitrate_speakers(
                 "directly_addressed": item["directly_addressed"],
                 "utility_score": item["utility_score"],
                 "speaker_score": item["speaker_score"],
+                "evidence_ids": list(candidate.get("evidence_ids") or []),
                 "memory_ids": list(actor_memory_ids.get(npc_id, [])),
                 "reference_ids": used_refs,
                 "applied_emotion_deltas": applied_deltas,

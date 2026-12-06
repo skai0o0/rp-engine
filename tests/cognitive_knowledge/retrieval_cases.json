@@ -1,0 +1,12 @@
+[
+  {"case": "polite_deferral_vi", "language": "vi-VN", "kind": "say", "text": "Tối nay thì e là không tiện, hôm khác mình gặp nhau được chứ?", "expected": "vi_prag_de_tinh_sau"},
+  {"case": "polite_deferral_en", "language": "en-US", "kind": "say", "text": "Could I ask for a rain check on dinner? Tonight is difficult.", "expected": "vi_prag_de_tinh_sau"},
+  {"case": "remove_pressure_vi", "language": "vi-VN", "kind": "say", "text": "Cậu cứ từ từ suy nghĩ. Mình đợi lúc cậu thực sự thấy thoải mái.", "expected": "vi_prag_khong_ep_buoc"},
+  {"case": "remove_pressure_en", "language": "en-US", "kind": "say", "text": "Please take whatever time you need. I am not asking you to forgive me tonight.", "expected": "vi_prag_khong_ep_buoc"},
+  {"case": "late_apology_vi", "language": "vi-VN", "kind": "say", "text": "Xin lỗi vì mình lỡ hẹn. Hôm qua phải đưa mẹ đi cấp cứu.", "expected": "sit_late_apology"},
+  {"case": "late_apology_en", "language": "en-US", "kind": "say", "text": "I am sorry for missing our appointment. My mother was rushed to the hospital.", "expected": "sit_late_apology"},
+  {"case": "unverified_rumor_vi", "language": "vi-VN", "kind": "say", "text": "Có người bảo tiệm sắp đóng cửa. Cậu có biết tin ấy từ nguồn nào không?", "expected": "proc_verify_unconfirmed_rumor"},
+  {"case": "unverified_rumor_en", "language": "en-US", "kind": "say", "text": "Who can verify the rumour that this shop will close permanently?", "expected": "proc_verify_unconfirmed_rumor"},
+  {"case": "event_kind_vi", "language": "vi-VN", "kind": "emote", "text": "Nhìn dòng chữ xin lỗi vì lỡ hẹn và dòng ghi chú về việc đưa mẹ đi cấp cứu.", "forbidden": "sit_late_apology"},
+  {"case": "event_kind_en", "language": "en-US", "kind": "emote", "text": "Points silently at a rumour about a shop that is closing.", "forbidden": "proc_verify_unconfirmed_rumor"}
+]

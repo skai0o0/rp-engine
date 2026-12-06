@@ -9,7 +9,14 @@ from __future__ import annotations
 import re
 from unicodedata import category, normalize
 
-_TOKEN_RE = re.compile(r"\(([^()]*)\)|\*([^*]+)\*|\"([^\"]+)\"|“([^”]+)”")
+from .entities import allows_discovery
+
+_TOKEN_RE = re.compile(
+    r"\[(?P<tag>thought|emotion|intention|narration|ooc|performed|attempted|intended|"
+    r"imagined|hypothetical|remembered|negated|quoted|claimed|uncertain):(?P<tag_text>[^\]]*)\]"
+    r"|\*(?P<action>[^*]+)\*|\"(?P<speech>[^\"]+)\"|“(?P<curly_speech>[^”]+)”",
+    re.IGNORECASE,
+)
 _SENTENCE_SPLIT_RE = re.compile(
     r"(?:\.\s+|[,;]+|\s+(?:rồi mới|rồi|sau đó|xong rồi|xong)\s+)",
     re.IGNORECASE,
@@ -22,6 +29,18 @@ _VOCATIVE_RE = re.compile(
 )
 
 _SUBJ = r"(?:(?:tôi|mình|em|anh|chị|tớ|bạn)\s+)?"
+_MODAL_PHRASES = (
+    ("intended", r"(?:định|dự định|muốn|sắp|sẽ)\b"),
+    ("attempted", r"(?:thử|cố gắng|tìm cách)\b"),
+    ("imagined", r"(?:tưởng tượng|hình dung)\b"),
+    ("hypothetical", r"(?:nếu|giả sử)\b"),
+    ("remembered", r"(?:nhớ lại|hồi tưởng)\b"),
+    ("negated", r"(?:không|chưa|chẳng)\b"),
+)
+_MODAL_PREFIXES = tuple(
+    (modality, re.compile(rf"^{_SUBJ}{phrase}", re.IGNORECASE))
+    for modality, phrase in _MODAL_PHRASES
+)
 _ADV_ITEM = (
     r"(?:khẽ|nhẹ nhàng|nhẹ|từ từ|chầm chậm|chậm rãi|nhanh chóng|nhanh|"
     r"vội vàng|vội|rón rén|lặng lẽ|cẩn thận|lại|tiếp tục|"
@@ -125,8 +144,11 @@ def _match_location(rest: str, world: dict) -> str | None:
 def _match_actor(rest: str, world: dict) -> str | None:
     folded = _fold(rest)
     for actor_id, info in world.get("actors", {}).items():
-        if re.search(rf"\b{re.escape(_fold(info['name']))}\b", folded) or re.search(
-            rf"\b{re.escape(_fold(actor_id))}\b", folded
+        names = (actor_id, info["name"], *(info.get("aliases") or []))
+        if any(
+            re.search(rf"\b{re.escape(_fold(name))}\b", folded)
+            for name in names
+            if isinstance(name, str) and name.strip()
         ):
             return actor_id
     return None
@@ -305,6 +327,13 @@ def _match_physical_clause(
                 dest = exit_dest
         if dest is not None:
             return [{"kind": "move", "target": dest}], dest, None
+        if (
+            rest_fold not in _DIRECTIONAL_REST
+            and 1 <= len(rest) <= 80
+            and allows_discovery(world, virtual_loc, "location")
+        ):
+            name = cleaned[match.start("rest") :]
+            return [{"kind": "discover_entity", "entity_type": "location", "text": name}], virtual_loc, None
 
     return None, virtual_loc, last_door_id
 
@@ -379,8 +408,35 @@ def _speech_target(text: str, world: dict, default_target: str | None) -> str | 
     return None
 
 
+def _remove_thoughts(raw_text: str, private_thoughts: list[str]) -> str:
+    # Strip nested and unfinished parenthetical thoughts even inside action or speech.
+    public = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(raw_text):
+        if char == "(":
+            if depth == 0:
+                start = index + 1
+                public.append(" ")
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                private_thoughts.append(raw_text[start:index])
+        elif depth == 0:
+            public.append(char)
+    if depth:
+        private_thoughts.append(raw_text[start:])
+    return "".join(public)
+
+
 def parse_free_text(
-    raw_text: str, world: dict, state: dict, *, default_target: str | None = None
+    raw_text: str,
+    world: dict,
+    state: dict,
+    *,
+    default_target: str | None = None,
+    private_thoughts: list[str] | None = None,
 ) -> list[dict]:
     """Parse free-form Vietnamese RP input into ordered typed segments without thoughts."""
     user_id = world["player"]["id"]
@@ -390,6 +446,8 @@ def parse_free_text(
     valid_target = default_target if default_target in world.get("actors", {}) else None
     segments: list[dict] = []
     pending_volume: tuple[str, str | None, str] | None = None
+    thoughts = private_thoughts if private_thoughts is not None else []
+    raw_text = _remove_thoughts(raw_text, thoughts)
 
     def flush_pending_volume() -> None:
         nonlocal pending_volume
@@ -420,30 +478,68 @@ def parse_free_text(
             segment["target"] = target
         segments.append(segment)
 
+    def add_nonoccurring(text: str, modality: str) -> None:
+        flush_pending_volume()
+        segments.append(
+            {
+                "kind": "intention" if modality == "intended" else "narration",
+                "text": " ".join(text.split()),
+                "modality": modality,
+            }
+        )
+
+    def modal_prefix(text: str) -> str | None:
+        return next(
+            (value for value, pattern in _MODAL_PREFIXES if pattern.match(text.strip())), None
+        )
+
+    def add_unmarked(text: str) -> None:
+        if modality := modal_prefix(text):
+            add_nonoccurring(text, modality)
+        else:
+            add_speech(text, uncertain=True)
+
     cursor = 0
     for match in _TOKEN_RE.finditer(raw_text):
-        if match.start() > cursor:
-            add_speech(raw_text[cursor : match.start()], uncertain=True)
+        gap = raw_text[cursor : match.start()]
         cursor = match.end()
-        if match.group(1) is not None:
-            # Thought inside (...) is stripped locally and never recorded.
+        spoken = match.group("speech") or match.group("curly_speech")
+        if spoken is not None and (modality := modal_prefix(gap)):
+            add_nonoccurring(gap + match.group(), modality)
             continue
-        if match.group(2) is not None:
+
+        add_unmarked(gap)
+        if tag := match.group("tag"):
+            tag = tag.casefold()
+            text = " ".join(match.group("tag_text").split())
+            if not text:
+                continue
+            if tag == "thought":
+                thoughts.append(text)
+            elif tag in {"emotion", "intention", "narration", "ooc"}:
+                flush_pending_volume()
+                segments.append({"kind": tag, "text": text})
+            elif tag == "performed":
+                add_speech(text)
+            else:
+                add_nonoccurring(text, tag)
+        elif action := match.group("action"):
             flush_pending_volume()
+            if modality := modal_prefix(action):
+                add_nonoccurring(action, modality)
+                continue
             block_segs, virtual_loc, last_door_id, vol = _parse_action_block(
-                match.group(2), world, virtual_loc, last_door_id, valid_target, user_inventory
+                action, world, virtual_loc, last_door_id, valid_target, user_inventory
             )
             if vol is not None:
                 pending_volume = vol
             else:
                 segments.extend(block_segs)
-        else:
-            spoken = match.group(3) if match.group(3) is not None else match.group(4)
-            if spoken is not None:
-                add_speech(spoken, uncertain=False)
+        elif spoken is not None:
+            add_speech(spoken)
 
     if cursor < len(raw_text):
-        add_speech(raw_text[cursor:], uncertain=True)
+        add_unmarked(raw_text[cursor:])
     flush_pending_volume()
 
     return segments[:12]

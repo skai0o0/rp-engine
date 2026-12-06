@@ -9,7 +9,7 @@ Tài liệu này đặc tả chi tiết toàn bộ luồng dữ liệu, hai pha 
 Thế giới nhập vai không được "bịa dần" từ System Prompt mà phải được **biên dịch trước khi phiên chơi bắt đầu** thông qua `World Compiler`.
 
 ### 1.1. Quy trình World Compiler (Offline / Init Phase)
-1. **Đầu vào (100% Native Schema V1):** Bộ `Character Packs` native (`SOUL.md`, `VOICE.md`, `PROFILE.yaml`, `BOUNDARIES.yaml`, `SKILLS/`), `User Persona`, `World Lore` và `Scenario` (`worlds/*.json`). *(Không tích hợp importer SillyTavern hay chuẩn legacy vào lõi V1 — xem `ADR-005`.)*
+1. **Đầu vào (100% Native Schema V1):** Bộ `Character Packs` native (`SOUL.md`, `VOICE.md`, `PROFILE.yaml`, `BOUNDARIES.yaml`, `SKILLS/`), `User Persona`, `World Lore` và `Scenario` (JSON hoặc YAML). *(Không tích hợp importer SillyTavern hay chuẩn legacy vào lõi V1 — xem `ADR-005`.)*
 2. **Biên dịch có hỗ trợ LLM (tách khỏi ngân sách 2 call runtime):**
    - **DeepSeek** chuyển văn bản mô tả tự nhiên thành cấu trúc JSON/YAML cho đồ thị địa điểm, quan hệ có hướng, trạng thái ban đầu, trọng số quyết định và câu hỏi mẫu (`Question Bank`).
    - **Gemma** (tùy chọn lúc khởi tạo) sinh các ví dụ thoại mẫu tiếng Việt (`VOICE.md`) và quy tắc xưng hô ban đầu (`Address Matrix`).
@@ -18,6 +18,8 @@ Thế giới nhập vai không được "bịa dần" từ System Prompt mà ph�
    - **Character Data:** `Identity & Personality`, `Decision Profiles`, `Skills & Habits (Procedural Memory)`, `Boundaries`.
    - **Social Data:** `Relationship Graph`, `Address Matrix`, `Social Rules`, `Commitments`.
    - **Knowledge Data:** `Lorebook`, `Memory Store`, `Question Bank`, `Retrieval Index`.
+
+`POST /api/v1/worlds/compile` biên dịch cục bộ tài liệu native đã có cấu trúc và lưu world để tạo session. Khai báo `character_pack` theo tên thư mục đã cài ở `rp_engine/data/characters` hoặc thư mục máy chủ `RP_CHARACTER_PACKS_DIR`. Trình biên dịch kiểm tra cấu trúc, vị trí, cửa theo scenario và tham chiếu vật phẩm. Tạo cấu trúc từ mô tả tự nhiên bằng LLM là luồng khởi tạo riêng trong đặc tả.
 
 ### 1.2. Chính sách Lazy World Generation & Entity Proposal
 Không biên dịch trước toàn bộ vũ trụ nếu kịch bản mở rộng. Phân định rõ hai nhóm tài sản:
@@ -30,6 +32,8 @@ Không biên dịch trước toàn bộ vũ trụ nếu kịch bản mở rộng
 | Quy tắc thế giới & vật phẩm quan trọng | Chi tiết trang trí nhỏ, vật phẩm thông thường mới xuất hiện |
 
 **Quy tắc bền vững (`Canonical Persistence`):** Khi người dùng đề cập một thực thể chưa có trong đồ thị (vd: *"Tôi đi ra sân sau"*), DeepSeek xuất một `EntityProposal` (`status: pending_validation`). Engine kiểm tra biên giới kịch bản (`extensibility`), trùng lặp ID, tính liên thông địa điểm và xung đột lore; nếu hợp lệ sẽ cấp `entity_id` chính thức và lưu vào `Entity Registry` + `World Graph` để lần quay lại sau truy xuất đúng thực thể đã tạo. `Entity Registry` đồng thời ánh xạ tên thật, biệt danh, đại từ tham chiếu và cách gọi theo từng người nói (*Bella*, *chị Bella*, *chị hai* → cùng `bella`).
+
+Runtime nhận `discover_entity` từ API hoặc từ cú pháp hành động tìm lối đi tại vùng cho phép. `EntityProposal` phải tham chiếu yêu cầu đã xảy ra và giữ nguyên tên, loại, điểm xuất phát. Địa điểm mới chỉ nối với điểm xuất phát, còn tên trùng, tên dành riêng và từ khóa mâu thuẫn lore bị chặn. Engine ghi thực thể và đồ thị cùng lần commit nhánh. Người chơi có thể di chuyển vào địa điểm sau khi đã khám phá lối đi.
 
 ---
 
@@ -80,6 +84,8 @@ Kernel điều phối cố định 12 giai đoạn cho mỗi lượt generation 
 | 11 | `STATE_COMMIT` | Local Transaction | Nếu hợp lệ: đẩy sự kiện qua `Event Bus` → `State Reducer` → ghi SQLite (`S3`), cập nhật chỉ mục FTS5/vec và kích hoạt nhánh. |
 | 12 | `TURN_END` | Local Kernel | Render UI (`Classic`/`Novel`/`Structured`), ghi `Trace Recorder` & metrics, đóng transaction. |
 
+Runtime lưu các chặng đã đi qua theo thứ tự trong `metrics.lifecycle.stages`. Trường `stage` của API và SSE giữ các nhãn tiến trình tổng hợp đang dùng. Lượt retry ghi các chặng thực thi từ checkpoint tương ứng. Lượt abort kết thúc ở `TURN_END` mà không công bố state hoặc event đã dự phóng.
+
 ### 2.3. 8 Local Lifecycle Hooks
 
 Học từ cơ chế hooks của Claude Code, toàn bộ **8 hook** chạy **100% bằng code local** (`0` API call) để plugin mở rộng mà không phá vỡ pipeline hoặc ngân sách API:
@@ -94,6 +100,8 @@ Học từ cơ chế hooks của Claude Code, toàn bộ **8 hook** chạy **100
 | `after_expression` | Sau API Call #2 | `validateOutput`: đối chiếu `plan_step_id`, phát hiện rò rỉ tri thức hoặc đảo ngược ý định. |
 | `before_commit` | Trước Transaction Commit | `validateState`: kiểm tra toàn vẹn bất biến (`base_state_version`, không âm thời gian, không nhân bản thực thể). |
 | `after_commit` | Sau khi ghi `S3` | Snapshot đã commit cung cấp corpus cho lần truy xuất tiếp theo. Index FTS5/sqlite-vec đồng bộ khi truy vấn checkpoint, dựa trên nội dung được ACL cho phép và profile embedding. |
+
+Runtime ghi lần gọi hook trong `metrics.lifecycle.hooks`. Hai hook action bao quanh dự phóng hành động người chơi trong `CONTEXT_BUILD` để phạm vi nhận thức và truy xuất ký ức phản ánh đúng thứ tự đóng cửa, di chuyển và phát ngôn. Dự phóng được khóa trong `S1` sau Semantic Firewall. `SIMULATION` chạy quyết định NPC trên dự phóng đó để tạo `S2`.
 
 ---
 
@@ -122,6 +130,8 @@ Thay vì dùng regex thô sơ trên `()`, `**`, `""` (vốn khiến model nhỏ 
   - `Strict Simulation Mode` *(mặc định)*: User chỉ quyết định lời nói, suy nghĩ và *đề xuất* hành động của chính mình; không được áp đặt cảm xúc/nhận thức của NPC (*"Bella đột nhiên yêu tôi"* bị từ chối).
   - `Collaborative Story Mode`: User được phép thêm một số chi tiết bối cảnh/sự kiện thế giới nhưng vẫn không điều khiển ý chí NPC.
   - `Author Mode`: User có quyền tác giả qua kênh `OOC` để thay đổi bối cảnh, quan hệ hoặc mạch truyện.
+
+Hợp đồng API hiện dùng `kind` cho loại thao tác và dẫn xuất kênh thông tin từ `kind`. Structured input nhận các kênh `emotion`, `intention`, `narration`, `ooc` bên cạnh các thao tác có sẵn. Free-text nhận các nhãn tương ứng trong `[emotion: …]`, `[intention: …]`, `[narration: …]`, `[ooc: …]` và nhận diện các dấu hiệu tiếng Việt như *định*, *tưởng tượng*, *nếu*. Trong runtime strict, văn bản chưa xác nhận chỉ hiện cho người chơi, kênh OOC được xử lý cục bộ và không cấp quyền thay đổi thế giới.
 
 ### Chặng 02 — Question & Context Engine (`context/`)
 
@@ -227,9 +237,13 @@ Validated Semantic Event (Actor · Type · Target · Cause · Time · Visibility
    └──► Versioned World Database (Single authoritative state per active branch -> Committed State S3)
 ```
 
-- **Character Development (Tốc độ biến đổi 4 tầng):** `Core Identity` (rất chậm) → `Personality Traits` (chậm) → `Habits & Preferences` (trung bình) → `Relationships & Beliefs` (linh hoạt, phụ thuộc từng đối tượng) → `Emotions & Impulses` (nhanh). Xin lỗi có thể hạ cơn giận ngay nhưng không viết đè tính cách cốt lõi.
+- **Character Development (5 nhóm tốc độ biến đổi):** `Core Identity` (rất chậm) → `Personality Traits` (chậm) → `Habits & Preferences` (trung bình) → `Relationships & Beliefs` (linh hoạt, phụ thuộc từng đối tượng) → `Emotions & Impulses` (nhanh). Xin lỗi có thể hạ cơn giận ngay nhưng không viết đè tính cách cốt lõi.
+
+Core Identity được ghim theo nhân vật lúc tạo snapshot. Trait thay đổi tối đa `0,01` mỗi chu kỳ đủ 20 lần lặp và 2 giờ thế giới, với sai lệch tối đa `0,10` khỏi mốc tác giả. Habit bắt đầu sau 3 lần thực hiện qua ít nhất 180 giây. Quan hệ và niềm tin dùng reducer có nguồn bằng chứng, còn xung lực cập nhật mỗi lượt theo cảm xúc và nhu cầu. Habit, trait, xung lực và attention có thể thay đổi điểm tham gia của NPC đứng ngoài hội thoại. Narrative Director mở tình huống trong cửa sổ thời gian tác giả đặt, theo vị trí và nhịp cảnh.
 - **Memory Lifecycle:** Áp dụng suy giảm khả năng gợi nhớ (`recall_strength` giảm dần theo thời gian, được củng cố bởi `emotional_intensity`, `importance` và `recall_count`), nhưng **không bao giờ xóa sự kiện khỏi `Event Store`**.
 - **Information Provenance:** Phân biệt `world_fact` (sự kiện phát ngôn đã xảy ra) với `claim` (nội dung chưa kiểm chứng) và `belief` (độ tin cậy kèm nguồn gốc trực tiếp/gián tiếp và bằng chứng ủng hộ/phản bác). Các niềm tin mâu thuẫn có thể **cùng tồn tại** trong `Belief Store` để hỗ trợ tin đồn, nghi ngờ và lật tẩy.
+
+Triển khai hiện tại xác thực batch sự kiện, thứ tự thời gian và tham chiếu nguyên nhân trước khi dispatch. Sự kiện lời thoại NPC đi vào reducer truyền niềm tin theo người chứng kiến. Các hiệu ứng vật lý và quyết định đã nằm trong dự phóng `S2`. SQLite đối chiếu phiên bản gốc và ghi snapshot, sự kiện, kết quả generation và head nhánh cùng transaction.
 
 ---
 

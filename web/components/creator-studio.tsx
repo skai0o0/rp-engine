@@ -10,6 +10,8 @@ import type {
   ModelSelection,
   WorldCreatePayload,
   WorldInfo,
+  WorldPackage,
+  WorldPackagePublish,
 } from "../lib/api";
 
 type RoomDraft = { id: string; name: string; doorState: "open" | "closed" | "locked" };
@@ -22,6 +24,17 @@ type ActorDraft = {
   goal: string;
   avatarUrl: string;
 };
+
+function downloadWorldPackage(pack: WorldPackage) {
+  const manifest = pack.package_manifest;
+  const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${manifest.id}.v${manifest.version}.world.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 
 function ModelProfileSettings() {
   const [profiles, setProfiles] = useState<ModelProfiles | null>(null);
@@ -154,11 +167,11 @@ export function CreatorStudioDialog({
   communityWorlds: CommunityWorldPackage[];
   onPublishWorld: (
     worldId: string,
-    body: { author: string; description: string; tags: string[] }
+    body: WorldPackagePublish
   ) => Promise<void>;
   onInstallCommunityWorld: (packageId: string, customId?: string) => Promise<void>;
   onCreateWorld: (payload: WorldCreatePayload) => Promise<void>;
-  onExportWorld: (worldId: string) => Promise<Record<string, unknown>>;
+  onExportWorld: (worldId: string, version?: string) => Promise<WorldPackage>;
   onImportWorld: (payload: Record<string, unknown>) => Promise<void>;
   onDeleteWorld: (worldId: string) => Promise<void>;
   onSelectCustomWorld: (worldId: string, scenarioId: string) => void;
@@ -201,6 +214,10 @@ export function CreatorStudioDialog({
   const [pubAuthor, setPubAuthor] = useState("Tác giả nội bộ");
   const [pubDesc, setPubDesc] = useState("Gói thế giới chia sẻ từ Creator Studio");
   const [pubTags, setPubTags] = useState("vi-VN, slice_of_life");
+  const [pubVersion, setPubVersion] = useState("1.0.0");
+  const [reviewedPackage, setReviewedPackage] = useState<WorldPackage | null>(null);
+  const review = reviewedPackage?.package_manifest.id === pubWorldId &&
+    reviewedPackage.package_manifest.version === pubVersion.trim() ? reviewedPackage : null;
 
   useEffect(() => {
     if (activeWorldId) setPubWorldId(activeWorldId);
@@ -305,15 +322,8 @@ export function CreatorStudioDialog({
     setBusy(true);
     try {
       const pack = await onExportWorld(id);
-      const encoded = JSON.stringify(pack, null, 2);
-      setExportJson(encoded);
-      const blob = new Blob([encoded], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${id}.world.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      setExportJson(JSON.stringify(pack, null, 2));
+      downloadWorldPackage(pack);
       setFeedback(`Đã xuất thế giới "${id}".`);
     } catch {
       setError("Không thể xuất gói thế giới.");
@@ -430,6 +440,7 @@ export function CreatorStudioDialog({
   }
 
   async function submitPublishWorld() {
+    if (!review) return;
     setError("");
     setFeedback("");
     setBusy(true);
@@ -442,10 +453,26 @@ export function CreatorStudioDialog({
         author: pubAuthor.trim() || "Tác giả nội bộ",
         description: pubDesc.trim(),
         tags,
+        version: review.package_manifest.version,
+        reviewed_hash: review.package_manifest.content_hash,
       });
-      setFeedback(`Đã xuất bản gói thế giới "${pubWorldId}".`);
-    } catch {
-      setError("Không thể xuất bản gói thế giới đã chọn.");
+      setFeedback(`Đã lưu gói "${pubWorldId}" phiên bản ${review.package_manifest.version}.`);
+    } catch (cause) {
+      setError(errorCopy(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reviewWorldPackage() {
+    setError("");
+    setFeedback("");
+    setBusy(true);
+    setReviewedPackage(null);
+    try {
+      setReviewedPackage(await onExportWorld(pubWorldId, pubVersion.trim()));
+    } catch (cause) {
+      setError(errorCopy(cause));
     } finally {
       setBusy(false);
     }
@@ -1158,7 +1185,7 @@ export function CreatorStudioDialog({
           className="studio-form-grid"
         >
           <div className="inspector-card">
-            <span className="sub-label">Xuất bản gói thế giới (bản tĩnh an toàn)</span>
+            <span className="sub-label">Gói thế giới cục bộ</span>
             <div className="studio-two-col">
               <div>
                 <label htmlFor="studio-pub-world" className="field-label">
@@ -1188,6 +1215,10 @@ export function CreatorStudioDialog({
               </div>
             </div>
             <div>
+              <label htmlFor="studio-pub-version" className="field-label">Phiên bản gói</label>
+              <input id="studio-pub-version" value={pubVersion} onChange={(e) => setPubVersion(e.target.value)} />
+            </div>
+            <div>
               <label htmlFor="studio-pub-desc" className="field-label">
                 Mô tả gói thế giới
               </label>
@@ -1207,14 +1238,25 @@ export function CreatorStudioDialog({
                 onChange={(e) => setPubTags(e.target.value)}
               />
             </div>
-            <button
-              type="button"
-              className="button primary"
-              disabled={busy || !pubWorldId}
-              onClick={() => void submitPublishWorld()}
-            >
-              Xuất bản gói thế giới
-            </button>
+            <div className="session-actions">
+              <button type="button" className="button secondary" disabled={busy || !pubWorldId}
+                onClick={() => void reviewWorldPackage()}>
+                Xem trước gói
+              </button>
+              <button type="button" className="button primary" disabled={busy || !review}
+                onClick={() => void submitPublishWorld()}>
+                Lưu gói cục bộ
+              </button>
+            </div>
+            {review && (
+              <div className="inspector-sub">
+                <label htmlFor="studio-package-review" className="field-label">Nội dung gói phiên bản {review.package_manifest.version}</label>
+                <textarea id="studio-package-review" readOnly rows={7} value={JSON.stringify(review, null, 2)} />
+                <button type="button" className="button secondary" onClick={() => downloadWorldPackage(review)}>
+                  Tải gói JSON
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="inspector-sub">
@@ -1236,6 +1278,7 @@ export function CreatorStudioDialog({
                   {pkg.plugins_recommended.length > 0 && (
                     <span className="tag warm">Gợi ý RPG: {pkg.plugins_recommended.length} mô-đun</span>
                   )}
+                  {pkg.version && <span className="tag neutral">v{pkg.version}</span>}
                 </div>
                 <div className="session-actions">
                   <button

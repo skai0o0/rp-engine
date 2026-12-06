@@ -7,7 +7,49 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
 Intent = Literal["acknowledge", "explain", "ask", "respond", "decline", "reassure", "listen"]
 Volume = Literal["whisper", "normal", "shout"]
-Modality = Literal["speech", "action", "thought", "uncertain"]
+Channel = Literal[
+    "speech", "action", "thought", "emotion", "expression", "intention", "narration", "ooc"
+]
+Modality = Literal[
+    "performed",
+    "attempted",
+    "intended",
+    "imagined",
+    "hypothetical",
+    "remembered",
+    "negated",
+    "quoted",
+    "claimed",
+    "uncertain",
+]
+_NON_ACTION_CHANNELS: dict[str, Channel] = {
+    "say": "speech",
+    "emote": "expression",
+    "thought": "thought",
+    "emotion": "emotion",
+    "intention": "intention",
+    "narration": "narration",
+    "ooc": "ooc",
+}
+_TEXT_KINDS = frozenset(_NON_ACTION_CHANNELS) | {"interact", "discover_entity"}
+EntityType = Literal["location", "character", "object"]
+PackageVersion = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$")]
+
+
+def segment_channel(kind: str) -> Channel:
+    return _NON_ACTION_CHANNELS.get(kind, "action")
+
+
+def segment_modality(kind: str, value: str | None) -> str:
+    if value == "thought":
+        return "intended"
+    if value is not None and value not in {"speech", "action"}:
+        return value
+    return {
+        "thought": "intended",
+        "intention": "intended",
+        "narration": "claimed",
+    }.get(kind, "performed")
 
 
 class Contract(BaseModel):
@@ -29,12 +71,23 @@ class Segment(Contract):
         "drop",
         "use",
         "interact",
+        "discover_entity",
+        "emotion",
+        "intention",
+        "narration",
+        "ooc",
     ]
     target: Key | None = None
     text: Text | None = None
     topic: Key | None = None
     volume: Volume | None = None
-    modality: Modality | None = None
+    entity_type: EntityType | None = None
+    # The three legacy values remain valid for clients and persisted input.
+    modality: Modality | Literal["speech", "action", "thought"] | None = None
+
+    @property
+    def channel(self) -> Channel:
+        return segment_channel(self.kind)
 
     @model_validator(mode="after")
     def check_fields(self):
@@ -45,15 +98,20 @@ class Segment(Contract):
             raise ValueError("target is required")
         if self.kind == "interact" and (not self.target or not self.text):
             raise ValueError("target and text are required")
-        if self.kind in {"say", "emote", "thought"} and not self.text:
+        if self.kind in _TEXT_KINDS and not self.text:
             raise ValueError("text is required")
-        if self.text and self.kind not in {"say", "emote", "thought", "interact"}:
+        if self.text and self.kind not in _TEXT_KINDS:
             raise ValueError("text is not allowed for physical actions")
         if self.topic and self.kind != "say":
             raise ValueError("topic is only allowed on dialogue")
         if self.volume is not None and self.kind != "say":
             raise ValueError("volume is only allowed on dialogue")
-        if self.target and self.kind in {"thought", "wait", "look"}:
+        if self.kind == "discover_entity":
+            if self.entity_type is None or self.target is not None or len(self.text or "") > 80:
+                raise ValueError("a discovery requires an entity type and a name")
+        elif self.entity_type is not None:
+            raise ValueError("entity type is only allowed on discovery")
+        if self.target and self.kind in {"thought", "emotion", "intention", "ooc", "wait", "look"}:
             raise ValueError("target is not allowed")
         return self
 
@@ -115,11 +173,20 @@ class AccUpdateRequest(Contract):
 
 class AccPreviewRequest(Contract):
     draft_text: Text | None = None
-    view_scope: Literal["player", "debug"] = "debug"
+    view_scope: Literal["player", "author", "debug"] = "debug"
 
 
 class SessionRenameRequest(Contract):
     title: ShortText
+
+
+class NarrativeOpportunity(Contract):
+    id: Key
+    at: int = Field(ge=0)
+    expires_after_s: int = Field(default=900, ge=1, le=86400)
+    location: Key
+    text: ShortText
+    min_repetition: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class WorldCreateRequest(Contract):
@@ -137,10 +204,26 @@ class WorldCreateRequest(Contract):
     relationships: dict = Field(default_factory=dict)
     world_truths: dict = Field(default_factory=dict)
     assets: dict = Field(default_factory=dict)
+    extensibility: dict[Key, list[EntityType]] = Field(default_factory=dict)
+    reserved_entity_names: list[ShortText] = Field(default_factory=list, max_length=128)
+    activities: list[dict] = Field(default_factory=list)
+    narrative_opportunities: list[NarrativeOpportunity] = Field(default_factory=list, max_length=64)
 
 
 class WorldImportRequest(Contract):
     payload: dict
+
+
+class WorldCompileRequest(Contract):
+    payload: dict | None = None
+    document: str | None = Field(default=None, min_length=1, max_length=512_000)
+    format: Literal["json", "yaml"] = "yaml"
+
+    @model_validator(mode="after")
+    def check_source(self):
+        if (self.payload is None) == (self.document is None):
+            raise ValueError("provide payload or document")
+        return self
 
 
 class SessionImportRequest(Contract):
@@ -219,6 +302,8 @@ class WorldPublishRequest(Contract):
     author: str = Field(default="Tác giả nội bộ", max_length=80)
     description: str = Field(default="", max_length=280)
     tags: list[str] = Field(default_factory=list, max_length=8)
+    version: PackageVersion = "1.0.0"
+    reviewed_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
 
 
 class CommunityInstallRequest(Contract):
@@ -287,8 +372,19 @@ class Candidate(Contract):
     reference_ids: list[Key] = Field(default_factory=list, max_length=6)
 
 
+class EntityProposal(Contract):
+    operation: Literal["propose_entity"] = "propose_entity"
+    request_id: Key
+    entity_type: EntityType
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    parent: Key
+    connected_to: list[Key] = Field(default_factory=list, max_length=3)
+    status: Literal["pending_validation"] = "pending_validation"
+
+
 class CognitiveProposal(Contract):
     candidates: list[Candidate] = Field(max_length=8)
+    entity_proposals: list[EntityProposal] = Field(default_factory=list, max_length=3)
 
 
 class WrittenMessage(Contract):

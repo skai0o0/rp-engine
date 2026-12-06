@@ -27,10 +27,11 @@ test-full = ["rp-engine[test,live,onnx]"]
 include = ["rp_engine*"]
 
 [tool.setuptools.package-data]
-rp_engine = ["data/*.json", "data/**/*.json", "data/*.yaml", "data/**/*.yaml", "data/**/*.md"]
+rp_engine = ["data/*.json", "data/**/*.json", "data/*.yaml", "data/**/*.yaml", "data/**/*.md", "data/prompts/core/*/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 100

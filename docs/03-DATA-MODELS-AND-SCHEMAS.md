@@ -42,6 +42,8 @@ Mọi model ranh giới sử dụng `ConfigDict(extra="forbid")` để phát hi�
 
 ### 2.1. Input & Semantic Segments (`input/`)
 
+API hiện nhận danh sách `segments` theo thứ tự. `kind` chọn thao tác cụ thể (ví dụ `say`, `open` hoặc `emote`) và runtime dẫn xuất kênh tương ứng. `modality` nhận 10 giá trị trong contract bên dưới. Các giá trị cũ `speech`, `action`, `thought` vẫn được chấp nhận khi đọc dữ liệu đầu vào. Kernel xử lý `thought` trong bộ nhớ tạm trước khi lưu input và trước khi dựng payload cho model.
+
 ```python
 from __future__ import annotations
 from datetime import datetime
@@ -369,9 +371,10 @@ class EntityProposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     operation: Literal["propose_entity"] = "propose_entity"
+    request_id: str
     entity_type: Literal["location", "character", "object"]
     name: str
-    parent: str | None = None
+    parent: str
     connected_to: list[str] = Field(default_factory=list)
     status: Literal["pending_validation"] = "pending_validation"
 
@@ -436,7 +439,11 @@ class ExpressionOutput(BaseModel):
     messages: list[ExpressionMessage]
 ```
 
+Trong runtime, `rp_engine.contracts.CognitiveProposal` dùng `candidates` và tối đa 3 `entity_proposals`. `request_id` dẫn tới sự kiện `discover_entity` hợp lệ ở S1. Địa điểm phải khai báo `connected_to=[parent]`; vật phẩm và nhân vật dùng danh sách rỗng. Snapshot lưu registry và không đổi graph tĩnh của gói thế giới.
+
 ### 2.6. Events, State Delta, Turn Record & Branching (`kernel/`, `state/`, `session/`)
+
+API event hiện lưu `id`, `turn`, `world_clock`, `actor_id`, `kind`, `location`, `payload` và `witnesses` theo nhánh. `payload.caused_by` trỏ về sự kiện đã xảy ra trước trong cùng batch. Generation lưu trace ở `metrics.lifecycle`, pin hai prompt ở `metrics.prompt_versions` và ghi riêng dữ liệu `S1` và `S2`.
 
 ```python
 class SemanticEvent(BaseModel):
@@ -823,7 +830,7 @@ Khi thực hiện Retry hoặc Edit User Input tại lượt `t`, Engine mở m�
 
 | Nhóm | Method & Path | Mô tả chức năng |
 |---|---|---|
-| **Worlds (Native)** | `POST /api/v1/worlds/compile` | Biên dịch Scenario + Native Character Packs (`SOUL/VOICE/PROFILE/SKILLS`) + `worlds/*.json` qua `World Compiler` |
+| **Worlds (Native)** | `POST /api/v1/worlds/compile` | Biên dịch `{"payload": {...}}` hoặc `{"format": "yaml", "document": "..."}`. Hỗ trợ `format: "json"` cho tài liệu dạng chuỗi. World đã lưu dùng được khi tạo session. |
 | **Sessions & Turns** | `POST /api/v1/sessions` | Tạo phiên chơi mới từ world đã biên dịch, khởi tạo nhánh gốc `main` và `S0` |
 | | `POST /api/v1/sessions/{id}/turns` | Thực thi lượt mới (trả về `TurnRecord` đã qua Validation hoặc lỗi `Strict Abort`) |
 | | `GET /api/v1/sessions/{id}/turns/{turn_id}/stream` | **Safe SSE** stream tiến trình từng lifecycle stage (`TURN_START` → `VALIDATION`); chỉ phát text sau khi `Validation Engine` đạt |

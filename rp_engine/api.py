@@ -29,6 +29,7 @@ from .contracts import (
     EditTurnRequest,
     GenreUpdateRequest,
     ModelProfilesUpdate,
+    PackageVersion,
     PluginActionRequest,
     PluginsUpdateRequest,
     RetryRequest,
@@ -37,10 +38,12 @@ from .contracts import (
     SessionRenameRequest,
     SwitchRequest,
     TurnRequest,
+    WorldCompileRequest,
     WorldCreateRequest,
     WorldImportRequest,
     WorldPublishRequest,
 )
+from .entities import EntityProposalError, validate_imported_entities
 from .knowledge import get_knowledge_status, is_valid_genre
 from .memory import embedding_status
 from .plugins import ensure_gameplay_state, execute_plugin_action, normalize_plugins_config
@@ -54,6 +57,7 @@ from .providers import (
     active_model_profiles,
     build_provider,
     configured_model_profiles,
+    resolve_prompt_versions,
 )
 from .service import (
     Backend,
@@ -67,6 +71,8 @@ from .service import (
 from .store import Store, StoreError
 from .world import initial_state
 from .worlds import (
+    WorldCompileError,
+    compile_native_world,
     delete_custom_world,
     export_world_pack,
     import_world_or_card,
@@ -241,12 +247,14 @@ def create_app(
         }
 
     def model_profiles_view(cognition: ModelProfile, expression: ModelProfile) -> dict:
+        prompt_versions = resolve_prompt_versions(cognition, expression)
         return {
             "mode": app.state.mode,
             "cognition": {
                 "active_model": cognition.model,
                 "reasoning": cognition.reasoning,
                 "output_mode": cognition.output_mode,
+                "prompt_version": prompt_versions["cognition"],
                 "models": list(COGNITION_MODELS),
                 "reasoning_support": {k: sorted(v) for k, v in COGNITION_REASONING.items()},
                 "api_key_configured": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
@@ -254,6 +262,7 @@ def create_app(
             "expression": {
                 "active_model": expression.model,
                 "output_mode": expression.output_mode,
+                "prompt_version": prompt_versions["expression"],
                 "models": list(EXPRESSION_MODELS),
                 "api_key_configured": bool(os.getenv("GOOGLE_AI_STUDIO_API_KEY", "").strip()),
             },
@@ -295,6 +304,19 @@ def create_app(
             return error_response("invalid_world_pack", 422)
         return {"world": saved}
 
+    @app.post(router + "/worlds/compile", status_code=201)
+    async def compile_world(body: WorldCompileRequest):
+        try:
+            source = body.payload if body.payload is not None else body.document
+            saved = save_custom_world(
+                compile_native_world(source, source_format=body.format), compiled=True
+            )
+        except PermissionError:
+            return error_response("builtin_world_protected", 403)
+        except WorldCompileError as exc:
+            return error_response(exc.code, 422)
+        return {"world": saved}
+
     @app.post(router + "/worlds/import", status_code=201)
     async def import_custom_world(body: WorldImportRequest):
         try:
@@ -306,9 +328,11 @@ def create_app(
         return {"world": saved}
 
     @app.get(router + "/worlds/{world_id}/export")
-    async def export_world(world_id: str):
+    async def export_world(world_id: str, version: PackageVersion = "1.0.0"):
+        if not _scope_allowed("author"):
+            return error_response("scope_forbidden", 403)
         try:
-            return export_world_pack(world_id)
+            return export_world_pack(world_id, version)
         except ValueError:
             return error_response("unknown_world", 404)
 
@@ -340,12 +364,16 @@ def create_app(
     async def import_session(body: SessionImportRequest):
         store = app.state.service.store
         try:
-            _, resolved_world = resolve_world_for_scenario(
+            world, resolved_world = resolve_world_for_scenario(
                 body.scenario, body.world_id or body.state.get("world_id")
             )
         except ValueError:
             return error_response("unknown_world", 422)
         imported_state = {**body.state, "world_id": resolved_world, "scenario": body.scenario}
+        try:
+            validate_imported_entities(world, imported_state)
+        except EntityProposalError:
+            return error_response("invalid_entity_registry", 422)
         return public_session(store.import_session(body.scenario, imported_state, body.messages))
 
     @app.get(router + "/sessions/{session_id}")
@@ -654,10 +682,12 @@ def create_app(
 
     @app.post(router + "/worlds/{world_id}/publish", status_code=201)
     async def publish_world(world_id: str, body: WorldPublishRequest):
+        if not _scope_allowed("author"):
+            return error_response("scope_forbidden", 403)
         try:
-            pkg = publish_world_package(
-                world_id, author=body.author, description=body.description, tags=body.tags
-            )
+            pkg = publish_world_package(world_id, **body.model_dump())
+        except FileExistsError as exc:
+            return error_response(str(exc), 409)
         except ValueError:
             return error_response("unknown_world", 404)
         return {"package": pkg}

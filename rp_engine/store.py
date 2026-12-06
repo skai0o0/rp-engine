@@ -15,6 +15,7 @@ from os import PathLike, fspath
 from threading import Lock
 from uuid import uuid4
 
+from .lifecycle import SemanticEvent
 from .memory_index import SCHEMA as MEMORY_INDEX_SCHEMA
 from .memory_index import MemoryIndex, drop_branch_indexes
 
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS generations (
     api_calls INTEGER NOT NULL DEFAULT 0 CHECK (api_calls >= 0),
     error TEXT,
     plan TEXT,
+    cognition_checkpoint TEXT,
     input_segments TEXT,
     metrics TEXT NOT NULL DEFAULT '{}',
     UNIQUE (session_id, request_id),
@@ -144,6 +146,8 @@ class Store:
                 db.execute("BEGIN IMMEDIATE")
                 if "input_segments" not in cols:
                     db.execute("ALTER TABLE generations ADD COLUMN input_segments TEXT")
+                if "cognition_checkpoint" not in cols:
+                    db.execute("ALTER TABLE generations ADD COLUMN cognition_checkpoint TEXT")
                 if "retry_mode" not in cols:
                     db.execute(
                         "ALTER TABLE generations ADD COLUMN retry_mode TEXT NOT NULL DEFAULT 'expression'"
@@ -496,6 +500,7 @@ class Store:
             self._check_head(self._head(db, session_id), branch_id, version)
             self._require_idle(db, session_id)
             base_branch_id, base_version, plan = branch_id, version, None
+            cognition_checkpoint = None
             segments_json = _json(input_segments) if input_segments is not None else None
             if retry_of is not None:
                 source = self._attempt(db, session_id, retry_of)
@@ -513,13 +518,15 @@ class Store:
                         )
                     plan = source["plan"]
                 elif retry_mode == "decision":
-                    if source["plan"] is None or segments_json is None:
+                    cognition_checkpoint = source["cognition_checkpoint"]
+                    if cognition_checkpoint is None and (
+                        source["plan"] is None or segments_json is None
+                    ):
                         raise StoreError(
                             "retry_unavailable",
                             409,
                             "No saved proposal or input segments for decision retry.",
                         )
-                    plan = source["plan"]
                 elif retry_mode == "full":
                     if segments_json is None:
                         raise StoreError(
@@ -536,8 +543,8 @@ class Store:
                 """INSERT INTO generations (
                        id, session_id, request_id, fingerprint, expected_branch_id,
                        expected_version, base_branch_id, base_version, retry_of, retry_mode,
-                       status, stage, plan, input_segments
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 'queued', ?, ?)""",
+                       status, stage, plan, input_segments, cognition_checkpoint
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 'queued', ?, ?, ?)""",
                 (
                     generation_id,
                     session_id,
@@ -551,6 +558,7 @@ class Store:
                     retry_mode,
                     plan,
                     segments_json,
+                    cognition_checkpoint,
                 ),
             )
             return self._generation_view(self._attempt(db, session_id, generation_id)), True
@@ -606,6 +614,28 @@ class Store:
             elif saved != plan_json:
                 raise StoreError("plan_conflict", 409, "The generation already has a saved plan.")
 
+    def cognition_checkpoint(self, session_id: str, generation_id: str) -> dict | None:
+        with self._transaction() as db:
+            saved = self._attempt(db, session_id, generation_id)["cognition_checkpoint"]
+            return json.loads(saved) if saved is not None else None
+
+    def save_cognition_checkpoint(
+        self, session_id: str, generation_id: str, checkpoint: dict
+    ) -> None:
+        with self._transaction(write=True) as db:
+            attempt = self._attempt(db, session_id, generation_id)
+            self._require_running(attempt)
+            checkpoint_json = _json(checkpoint)
+            saved = attempt["cognition_checkpoint"]
+            if saved is not None:
+                if saved != checkpoint_json:
+                    raise StoreError("checkpoint_conflict", 409, "S1 is already pinned.")
+                return
+            db.execute(
+                "UPDATE generations SET cognition_checkpoint = ? WHERE id = ?",
+                (checkpoint_json, generation_id),
+            )
+
     def finish(
         self,
         session_id: str,
@@ -613,7 +643,8 @@ class Store:
         state: dict,
         messages: list[dict],
         *,
-        events: list[dict] | None = None,
+        events: tuple[SemanticEvent, ...] = (),
+        base_version: int | None = None,
     ) -> dict:
         state_json = _json(state)
         with self._transaction(write=True) as db:
@@ -625,7 +656,10 @@ class Store:
             )
             self._check_head(self._head(db, session_id), expected_branch, expected_version)
 
-            base_branch, base_version = attempt["base_branch_id"], attempt["base_version"]
+            base_branch = attempt["base_branch_id"]
+            if base_version is not None and base_version != attempt["base_version"]:
+                raise StoreError("stale_state", 409, "The state delta uses a stale checkpoint.")
+            base_version = attempt["base_version"]
             base = self._snapshot(db, base_branch, base_version)
             messages_json = _json(json.loads(base["messages"]) + messages)
             new_version = base_version + 1
@@ -689,31 +723,34 @@ class Store:
                        result_branch_id = ?, result_version = ? WHERE id = ?""",
                 (branch_id, new_version, generation_id),
             )
-            turn_num = int(state.get("turn", 0))
-            clock_num = int(state.get("clock_seconds", 0))
-            for ev in events or []:
-                kind = str(ev.get("kind") or "")
-                if not kind or kind == "thought":
-                    continue
+            for ev in events:
                 db.execute(
                     """INSERT INTO events (
                            id, session_id, branch_id, turn, world_clock,
                            actor_id, kind, location, payload, witnesses
                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        str(ev.get("id") or uuid4().hex),
+                        ev.id,
                         session_id,
                         branch_id,
-                        int(ev.get("turn", turn_num)),
-                        int(ev.get("world_clock", clock_num)),
-                        str(ev.get("actor_id") or "system"),
-                        kind,
-                        str(ev.get("location") or ""),
-                        _json(ev.get("payload") or {}),
-                        _json(list(ev.get("witnesses") or [])),
+                        ev.turn,
+                        ev.world_clock,
+                        ev.actor_id,
+                        ev.kind,
+                        ev.location,
+                        _json(ev.payload),
+                        _json(ev.witnesses),
                     ),
                 )
             return self._generation_view(self._attempt(db, session_id, generation_id))
+
+    def complete_lifecycle(self, session_id: str, generation_id: str, metrics: dict) -> None:
+        with self._transaction(write=True) as db:
+            self._attempt(db, session_id, generation_id)
+            db.execute(
+                "UPDATE generations SET metrics = ? WHERE id = ? AND status = 'committed'",
+                (_json(metrics), generation_id),
+            )
 
     def list_events(
         self, session_id: str, branch_id: str | None = None, *, limit: int = 50

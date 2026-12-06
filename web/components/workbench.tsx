@@ -86,7 +86,7 @@ export function Workbench() {
   const [worlds, setWorlds] = useState<WorldInfo[]>(DEFAULT_WORLDS);
   const [knowledgeStatus, setKnowledgeStatus] = useState<KnowledgeStatus | null>(null);
   const [accPresets, setAccPresets] = useState<AccPreset[]>([]);
-  const [accPreview, setAccPreview] = useState<AccPreview | null>(null);
+  const [accPreview, setAccPreview] = useState<{ branchId: string; data: AccPreview } | null>(null);
   const [presentationMode, setPresentationMode] = useState<PresentationMode>("adventure");
   const [focusReading, setFocusReading] = useState(false);
   const [showHud, setShowHud] = useState(true);
@@ -94,7 +94,7 @@ export function Workbench() {
   const [presentationRev, setPresentationRev] = useState(0);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
-  const [presentation, setPresentation] = useState<PresentationView | null>(null);
+  const [presentationData, setPresentation] = useState<PresentationView | null>(null);
   const [assets, setAssets] = useState<AssetRecord[]>([]);
   const [communityWorlds, setCommunityWorlds] = useState<CommunityWorldPackage[]>([]);
   const [sessionsList, setSessionsList] = useState<SessionSummary[]>([]);
@@ -114,6 +114,9 @@ export function Workbench() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [inspector, setInspector] = useState<InspectorData | null>(null);
   const [inspectorScope, setInspectorScope] = useState<VisibilityScope>("debug");
+  const presentation = presentationData?.scope === inspectorScope &&
+    presentationData.session_id === session?.id && presentationData.branch_id === session?.branch_id
+      ? presentationData : null;
   const [clearFreeSignal, setClearFreeSignal] = useState(0);
   const actionLock = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -512,9 +515,9 @@ export function Workbench() {
     try {
       const result = await api.previewAcc(session.id, {
         ...(draftText?.trim() ? { draft_text: draftText.trim() } : {}),
-        view_scope: inspectorScope === "player" ? "player" : "debug",
+        view_scope: inspectorScope,
       });
-      setAccPreview(result);
+      setAccPreview({ branchId: session.branch_id, data: result });
     } catch (error) {
       setProblem(errorCopy(error));
     }
@@ -563,7 +566,7 @@ export function Workbench() {
   }
   async function publishCustomWorld(
     worldId: string,
-    body: { author: string; description: string; tags: string[] }
+    body: Parameters<typeof api.publishWorld>[1]
   ) {
     await api.publishWorld(worldId, body);
     await refreshCommunityList();
@@ -752,10 +755,9 @@ export function Workbench() {
     if (!session || !generation || generation.status !== "running") return;
     try {
       const stopped = await api.cancelGeneration(session.id, generation.id);
-      setWatch(null);
       setPolling(false);
       setGeneration(stopped);
-      apply(await api.session(session.id));
+      setWatch({ sid: session.id, start: stopped });
     } catch (error) {
       setProblem(errorCopy(error));
     }
@@ -1024,11 +1026,11 @@ export function Workbench() {
             showHud={showHud}
             sessionsList={sessionsList}
             generation={generation}
-            inspector={inspector}
+            inspector={inspector?.scope === inspectorScope && inspector.branch_id === session?.branch_id ? inspector : null}
             genres={knowledgeStatus?.genres ?? []}
             onChangeGenre={changeGenre}
             accPresets={accPresets}
-            accPreview={accPreview}
+            accPreview={accPreview?.data.view_scope === inspectorScope && accPreview.branchId === session?.branch_id ? accPreview.data : null}
             onSaveAcc={saveAcc}
             onPreviewAcc={previewAcc}
             inspectorScope={inspectorScope}
@@ -1062,7 +1064,7 @@ export function Workbench() {
         onPublishWorld={publishCustomWorld}
         onInstallCommunityWorld={installCommunityPackage}
         onCreateWorld={createCustomWorld}
-        onExportWorld={(id) => api.exportWorld(id)}
+        onExportWorld={api.exportWorld}
         onImportWorld={importCustomWorld}
         onDeleteWorld={removeCustomWorld}
         onSelectCustomWorld={selectCustomWorld}

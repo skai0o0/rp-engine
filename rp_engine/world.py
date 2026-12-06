@@ -12,6 +12,7 @@ from unicodedata import normalize
 
 from .acc import DEFAULT_ACC_LIMITS, compile_acc_stage, default_acc_config
 from .config import load_engine_config, load_policy
+from .contracts import segment_channel, segment_modality
 from .decision import (
     arbitrate_speakers,
     check_world_truth_contradiction,
@@ -21,6 +22,14 @@ from .decision import (
     resolve_physical_agency,
     sample_candidate_softmax,
 )
+from .development import developed_actor, ensure_development
+from .entities import (
+    MAX_REQUESTS,
+    EntityProposalError,
+    apply_entities,
+    discovery_request,
+    validate_entities,
+)
 from .knowledge import (
     character_appraisal_profile,
     genre_style_hint,
@@ -28,10 +37,14 @@ from .knowledge import (
     reduce_post_cognition_appraisal,
     route_cognitive_knowledge,
 )
+from .lifecycle import ActionObserver
 from .living import (
     advance_living_world,
+    advance_narrative,
+    attend_event,
     ensure_living_state,
     interrupt_actor_activity,
+    refresh_attention,
     resume_paused_activities,
     set_speaker_cooldown,
     update_goals,
@@ -116,6 +129,8 @@ def initial_state(
         _record_fact(world, state, fact_id, "initial", witnesses)
     ensure_simulation_state(world, state)
     ensure_living_state(world, state)
+    refresh_attention(world, state)
+    ensure_development(world, state)
     return state
 
 
@@ -149,6 +164,7 @@ def _perceive(
     *,
     kind: str,
     target: str | None,
+    event_id: str,
     volume: str = "normal",
 ) -> list[tuple[str, bool]]:
     """Return [(npc_id, audible_adjacent)] allowed to perceive this event."""
@@ -162,18 +178,25 @@ def _perceive(
             if status == "sleeping":
                 if kind == "say" and volume == "shout":
                     actor_status[npc_id] = "awake"
+                    state["attention"][npc_id]["alertness"] = 0.75
+                    attend_event(state, npc_id, event_id, directed=True, salience=1.0)
                     receivers.append((npc_id, False))
                 continue
             if kind == "say" and volume == "whisper" and target is not None and target != npc_id:
                 continue
             if status == "busy" and target != npc_id and volume != "shout":
                 continue
-            receivers.append((npc_id, False))
+            salience = {"whisper": 0.45, "normal": 0.75, "shout": 1.0}[volume]
+            if kind == "emote":
+                salience = 0.55
+            if attend_event(state, npc_id, event_id, directed=target == npc_id, salience=salience):
+                receivers.append((npc_id, False))
         elif (
             kind == "say"
             and volume == "shout"
             and status != "sleeping"
             and _passage(world, state, speaker_loc, loc) == "open"
+            and attend_event(state, npc_id, event_id, directed=target == npc_id, salience=0.85)
         ):
             receivers.append((npc_id, True))
     return receivers
@@ -292,6 +315,7 @@ def project_turn(
     *,
     branch_id: str | None = None,
     memory_ranker: MemoryRanker | None = None,
+    action_observer: ActionObserver | None = None,
 ) -> tuple[dict, dict]:
     """Run local actions in order, then scope actual events to each eligible NPC.
 
@@ -304,6 +328,8 @@ def project_turn(
     next_state["turn"] += 1
     ensure_simulation_state(world, next_state)
     ensure_living_state(world, next_state)
+    refresh_attention(world, next_state)
+    ensure_development(world, next_state)
     user = world["player"]["id"]
     positions = next_state["positions"]
     user_inv = next_state.setdefault("inventory", {}).setdefault(user, [])
@@ -316,6 +342,7 @@ def project_turn(
         },
     )
     events, commit_events, transcript, user_entries = [], [], [], []
+    entity_requests: list[dict] = []
     evidence = {actor: [] for actor in world["actors"]}
     blocked_by = None
 
@@ -324,18 +351,92 @@ def project_turn(
             {"role": "system", "speaker_id": "system", "speaker": "Hệ thống", "text": text}
         )
 
+    def player_note(text: str) -> None:
+        transcript.append(
+            {
+                "role": "user",
+                "speaker_id": user,
+                "speaker": world["player"]["name"],
+                "kind": "user",
+                "text": text,
+            }
+        )
+
+    def complete_action(event: dict, target: str | None, witnesses: list[str]) -> None:
+        if action_observer is not None:
+            action_observer("after_action", event)
+        commit_events.append(
+            {
+                "id": event["id"],
+                "turn": next_state["turn"],
+                "world_clock": next_state["clock_seconds"],
+                "actor_id": user,
+                "kind": event["kind"],
+                "location": positions[user],
+                "payload": {
+                    **{key: event[key] for key in ("channel", "modality", "outcome")},
+                    **({"target": target} if target is not None else {}),
+                    **({"caused_by": event["caused_by"]} if "caused_by" in event else {}),
+                },
+                "witnesses": list(dict.fromkeys([user, *witnesses])),
+            }
+        )
+
     for segment in segments:
         kind = segment.get("kind")
-        if (
-            not isinstance(kind, str) or kind not in world["durations"]
-        ):  # includes thoughts and unknown types
+        if not isinstance(kind, str) or kind == "thought" or segment.get("modality") == "thought":
             continue
+        if kind in {"emotion", "intention"}:
+            if text := segment.get("text"):
+                player_note(text)
+            continue
+        if kind == "ooc":
+            system("Lượt nhập vai không thực thi chỉ thị ngoài vai diễn.")
+            continue
+        if kind not in {"narration", "discover_entity"} and kind not in world["durations"]:
+            continue
+        channel = segment_channel(kind)
+        modality = segment_modality(kind, segment.get("modality"))
         target = segment.get("target")
         here = positions[user]
-        event = {"id": f"e{next_state['turn']}.{len(events) + 1}", "kind": kind, "outcome": "ok"}
+        event = {
+            "id": f"e{next_state['turn']}.{len(events) + 1}",
+            "kind": kind,
+            "channel": channel,
+            "modality": modality,
+            "outcome": "ok",
+        }
         events.append(event)
+        if kind == "narration" or not (
+            modality == "performed" or (kind == "say" and modality == "claimed")
+        ):
+            event["outcome"] = "not_performed"
+            if text := segment.get("text"):
+                player_note(text)
+            continue
         event_id = event["id"]
-        duration = world["durations"][kind]
+        duration = world["durations"].get(kind, 5)
+        if action_observer is not None:
+            action_observer("before_action", {"id": event_id, "kind": kind})
+
+        if kind == "discover_entity":
+            request = discovery_request(
+                world, next_state, event_id, segment.get("text"), segment.get("entity_type"), here
+            )
+            if blocked_by:
+                event.update(outcome="blocked", caused_by=blocked_by)
+            elif request is None or len(entity_requests) >= MAX_REQUESTS:
+                event["outcome"] = "unavailable"
+                system("Bạn chưa tìm thấy thực thể đó trong khu vực này.")
+            else:
+                event["outcome"] = "pending_validation"
+                entity_requests.append(request)
+                # Later clauses cannot assume the player already entered a pending location.
+                if request["entity_type"] == "location":
+                    blocked_by = event_id
+            next_state["clock_seconds"] += duration
+            complete_action(event, None, [])
+            continue
 
         if kind == "open":
             door = next(
@@ -498,14 +599,17 @@ def project_turn(
             text = segment.get("text")
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
+                complete_action(event, target, [])
                 continue
             if not isinstance(text, str) or not text.strip():
                 event["outcome"] = "empty"
+                complete_action(event, target, [])
                 continue
             present_actors = _present(world, next_state)
             if not isinstance(target, str) or target not in present_actors:
                 event["outcome"] = "unreachable"
                 system("Người đó không có mặt ở đây.")
+                complete_action(event, target, [])
                 continue
             resolution = resolve_physical_agency(
                 world,
@@ -534,7 +638,9 @@ def project_turn(
                 )
             witnesses = [
                 npc_id
-                for npc_id, _ in _perceive(world, next_state, here, kind="interact", target=target)
+                for npc_id, _ in _perceive(
+                    world, next_state, here, kind="interact", target=target, event_id=event_id
+                )
             ]
             user_entries.append(
                 {"kind": "emote", "text": text, "witnesses": witnesses, "location": here}
@@ -551,7 +657,6 @@ def project_turn(
 
         elif kind == "say":
             text = segment.get("text")
-            modality = segment.get("modality")
             volume = segment.get("volume") or "normal"
             if volume not in {"whisper", "normal", "shout"}:
                 volume = "normal"
@@ -559,11 +664,15 @@ def project_turn(
                 event["modality"] = modality
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
+                complete_action(event, target, [])
                 continue
             if not isinstance(text, str) or not text.strip():
                 event["outcome"] = "empty"
+                complete_action(event, target, [])
                 continue
-            receivers = _perceive(world, next_state, here, kind="say", target=target, volume=volume)
+            receivers = _perceive(
+                world, next_state, here, kind="say", target=target, volume=volume, event_id=event_id
+            )
             present_actors = _present(world, next_state)
             if (
                 target is not None
@@ -572,6 +681,7 @@ def project_turn(
             ):
                 event["outcome"] = "unreachable"
                 system("Người được gọi không có mặt.")
+                complete_action(event, target, [])
                 continue
             transcript_entry: dict = {
                 "role": "user",
@@ -594,9 +704,9 @@ def project_turn(
             )
             topic = segment.get("topic")
             topic_rule = world.get("topics", {}).get(topic) if isinstance(topic, str) else None
-            # A client topic is only a hint; unmarked 'uncertain' text never mutates preset rules or claims.
+            # A claim may be heard, but only a performed preset can trigger its effects.
             if (
-                modality == "uncertain"
+                modality != "performed"
                 or topic_rule is None
                 or topic_rule["target"] != target
                 or _normalize_preset_text(topic_rule["text"]) != _normalize_preset_text(text)
@@ -619,11 +729,10 @@ def project_turn(
                             actor_emo[field] = relationship[field]
                         if field == "trust":
                             user_edge["trust"] = relationship[field]
-            if (
-                modality != "uncertain"
-                and not topic_rule
-                and (conflict_truth := check_world_truth_contradiction(world, text))
-            ):
+            conflict_truth = (
+                check_world_truth_contradiction(world, text) if not topic_rule else None
+            )
+            if modality == "claimed" or conflict_truth:
                 next_state["claims"].setdefault(
                     f"claim_{event_id}",
                     {
@@ -664,14 +773,17 @@ def project_turn(
             text = segment.get("text")
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
+                complete_action(event, target, [])
                 continue
             if not isinstance(text, str) or not text.strip():
                 event["outcome"] = "empty"
+                complete_action(event, target, [])
                 continue
             witnesses = _present(world, next_state)
             if target is not None and target not in witnesses:
                 event["outcome"] = "unreachable"
                 system("Người được nhắc đến không có mặt.")
+                complete_action(event, target, [])
                 continue
             transcript.append(
                 {
@@ -684,7 +796,9 @@ def project_turn(
             )
             perceiving = [
                 npc_id
-                for npc_id, _ in _perceive(world, next_state, here, kind="emote", target=target)
+                for npc_id, _ in _perceive(
+                    world, next_state, here, kind="emote", target=target, event_id=event_id
+                )
             ]
             user_entries.append(
                 {"kind": "emote", "text": text, "witnesses": list(perceiving), "location": here}
@@ -703,28 +817,11 @@ def project_turn(
             kind == "interact" and event.get("outcome") in {"accepted", "resisted", "unconfirmed"}
         ):
             ev_witnesses = list(dict.fromkeys([user, *witnesses]))
+        elif kind == "emote":
+            ev_witnesses = perceiving
         elif kind == "invite" and isinstance(target, str) and target in world["actors"]:
             ev_witnesses = list(dict.fromkeys([user, target, *_present(world, next_state)]))
-        commit_events.append(
-            {
-                "id": event_id,
-                "turn": next_state["turn"],
-                "world_clock": next_state["clock_seconds"],
-                "actor_id": user,
-                "kind": kind,
-                "location": positions[user],
-                "payload": {
-                    k: v
-                    for k, v in {
-                        "target": target,
-                        "outcome": event.get("outcome"),
-                        "modality": event.get("modality"),
-                    }.items()
-                    if v is not None
-                },
-                "witnesses": ev_witnesses,
-            }
-        )
+        complete_action(event, target, ev_witnesses)
 
     _apply_schedule(world, next_state, state["clock_seconds"])
     advance_living_world(world, next_state, state["clock_seconds"])
@@ -735,9 +832,20 @@ def project_turn(
         interrupt_actor_activity(next_state, npc_id, reason="addressed")
     resume_paused_activities(next_state, exclude_ids=addressed_npcs)
     update_goals(world, next_state)
+    if opportunity := advance_narrative(world, next_state, state["clock_seconds"], events):
+        system(opportunity["text"])
+        commit_events.append({
+            "id": f"director:t{next_state['turn']}", "turn": next_state["turn"],
+            "world_clock": next_state["clock_seconds"], "actor_id": "system",
+            "kind": "narrative_opportunity", "location": opportunity["location"],
+            "payload": {"opportunity_id": opportunity["id"]},
+            "witnesses": [user, *_present(world, next_state)],
+        })
     actors, options = _scope(world, next_state, evidence, memory_ranker=memory_ranker)
     memory_ids = {actor["npc_id"]: [m["id"] for m in actor["memories"]] for actor in actors}
     context: dict = {"events": events, "actors": actors}
+    if entity_requests:
+        context["entity_requests"] = entity_requests
     knowledge_meta: dict = {}
     acc_cog_meta: dict = {}
     if actors:
@@ -747,7 +855,9 @@ def project_turn(
         )
         for actor in actors:
             npc_id = actor["npc_id"]
-            actor["appraisal_profile"] = character_appraisal_profile(world["actors"][npc_id])
+            actor["appraisal_profile"] = character_appraisal_profile(
+                developed_actor(world, next_state, npc_id)
+            )
             refs = routed["per_actor_reference_ids"].get(npc_id, [])
             if refs:
                 actor["reference_ids"] = refs
@@ -819,6 +929,7 @@ def project_turn(
         "commit_events": commit_events,
         "knowledge": knowledge_meta,
         "acc_cognition": acc_cog_meta,
+        "entity_requests": entity_requests,
     }
     return next_state, context
 
@@ -965,6 +1076,8 @@ def _scope(
             "name": world["actors"][npc_id]["name"],
             "directly_addressed": any(opt.get("directly_addressed", True) for opt in per_actor),
             "relationship": deepcopy(state["relationships"][npc_id]),
+            "attention": deepcopy(state["attention"][npc_id]),
+            "habits": deepcopy(state["character_development"][npc_id]["habits"]),
             "boundaries": list(world["actors"][npc_id].get("boundaries") or []),
             "memories": memories,
             "beliefs": beliefs,
@@ -1029,7 +1142,14 @@ def mock_proposal(context: dict) -> dict:
                 "fact_ids": list(option["fact_ids"]),
             }
         )
-    return {"candidates": candidates}
+    proposals = [
+        {
+            **request,
+            "connected_to": [request["parent"]] if request["entity_type"] == "location" else [],
+        }
+        for request in context.get("entity_requests", [])
+    ]
+    return {"candidates": candidates, **({"entity_proposals": proposals} if proposals else {})}
 
 
 def _select(proposal: dict, options: dict) -> list[tuple[str, dict, dict]]:
@@ -1103,6 +1223,23 @@ def _select(proposal: dict, options: dict) -> list[tuple[str, dict, dict]]:
     return result
 
 
+def validate_cognition(projected: dict, proposal: dict) -> None:
+    _select(proposal, projected["_turn"]["options"])
+    _entity_additions(projected, proposal)
+
+
+def _entity_additions(projected: dict, proposal: dict) -> dict:
+    try:
+        return validate_entities(
+            world_for_state(projected),
+            projected,
+            projected["_turn"].get("entity_requests") or [],
+            proposal.get("entity_proposals", []),
+        )
+    except EntityProposalError as exc:
+        raise ProposalError(str(exc)) from exc
+
+
 def plan_turn(
     projected: dict,
     context: dict,
@@ -1123,6 +1260,7 @@ def plan_turn(
     if turn is None:
         raise ValueError("plan_turn requires a projected turn")
     selected = _select(proposal, turn["options"])
+    additions = _entity_additions(projected, proposal)
     state = deepcopy(projected)
     del state["_turn"]
     turn_knowledge = deepcopy(turn.get("knowledge") or {})
@@ -1164,7 +1302,7 @@ def plan_turn(
                     scored_opts = []
                     for opt in alt_opts:
                         base_u = compute_utility(
-                            world["actors"][npc_id],
+                            developed_actor(world, state, npc_id),
                             candidate.get("scores"),
                             directly_addressed=bool(opt.get("directly_addressed", True)),
                             open_questions_count=open_cnt,
@@ -1209,7 +1347,7 @@ def plan_turn(
     present = _present(world, state)
     steps = []
     for npc_id, option, candidate, d_meta in arbitrated:
-        actor = world["actors"][npc_id]
+        actor = developed_actor(world, state, npc_id)
         intent = option["intent"]
         post_appraisals[npc_id] = reduce_post_cognition_appraisal(
             actor, state, candidate, state.get("genre")
@@ -1307,13 +1445,33 @@ def plan_turn(
     if post_appraisals:
         turn_knowledge["post_appraisals"] = post_appraisals
     update_goals(world, state)
+    apply_entities(state, additions)
+    transcript = deepcopy(turn["transcript"])
+    commit_events = deepcopy(turn.get("commit_events") or [])
+    for entity_id, entity in additions.items():
+        transcript.append({
+            "role": "system", "speaker_id": "system", "speaker": "Hệ thống",
+            "text": f"Bạn tìm thấy {entity['name']}.",
+        })
+        commit_events.append({
+            "id": f"entity:{entity['request_id']}", "turn": state["turn"],
+            "world_clock": state["clock_seconds"], "actor_id": user,
+            "kind": "entity_created", "location": entity["parent"],
+            "payload": {"entity_id": entity_id, "caused_by": entity["request_id"]},
+            "witnesses": [user],
+        })
+    if len(additions) < len(turn.get("entity_requests") or []):
+        transcript.append({
+            "role": "system", "speaker_id": "system", "speaker": "Hệ thống",
+            "text": "Bạn chưa xác nhận được thực thể đang tìm.",
+        })
     return state, {
         "steps": steps,
-        "transcript": deepcopy(turn["transcript"]),
+        "transcript": transcript,
         "trace": decision_trace,
         "user_entries": deepcopy(turn.get("user_entries", [])),
         "memory_ids": deepcopy(turn.get("memory_ids") or {}),
-        "commit_events": deepcopy(turn.get("commit_events") or []),
+        "commit_events": commit_events,
         "decision_meta": decision_meta,
         "knowledge": turn_knowledge,
         "acc_cognition": deepcopy(turn.get("acc_cognition") or {}),

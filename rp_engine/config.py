@@ -74,6 +74,18 @@ class CharacterProfilePack(_PermissiveModel):
     default_dynamic_state: dict[str, float] = Field(default_factory=dict)
 
 
+class BoundariesPack(_PermissiveModel):
+    hard_boundaries: list[str] = Field(default_factory=list)
+    action_thresholds: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class SkillPack(_PermissiveModel):
+    skill_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    steps: list[str] = Field(default_factory=list)
+    typical_duration_seconds: int = Field(default=0, ge=0)
+
+
 _POLICY_NAMES = (
     "authority",
     "action_registry",
@@ -142,10 +154,15 @@ def resolve_character_pack_dir(pack_dir: Path | str) -> Path:
     raise FileNotFoundError(f"Character pack directory not found: {pack_dir!r}")
 
 
-def load_character_pack(pack_dir: Path | str) -> dict[str, Any]:
+def load_character_pack(pack_dir: Path | str, *, complete: bool = False) -> dict[str, Any]:
     """Load a Native Character Pack (`SOUL.md`, `VOICE.md`, `*.yaml`, `SKILLS/`) into actor config."""
     root = resolve_character_pack_dir(pack_dir)
     profile_path = root / "PROFILE.yaml"
+    if complete and (
+        not all((root / name).is_file() for name in ("SOUL.md", "VOICE.md", "BOUNDARIES.yaml"))
+        or not (root / "SKILLS").is_dir()
+    ):
+        raise ValueError("incomplete_character_pack")
     if not profile_path.is_file():
         raise FileNotFoundError(f"Missing PROFILE.yaml in character pack {root}")
     profile = CharacterProfilePack.model_validate(_read_yaml(profile_path)).model_dump()
@@ -160,14 +177,15 @@ def load_character_pack(pack_dir: Path | str) -> dict[str, Any]:
         if (root / "VOICE.md").is_file()
         else ""
     )
+    if complete and (not soul or not voice_doc):
+        raise ValueError("incomplete_character_pack")
 
     boundaries_list: list[str] = []
     boundary_thresholds: dict[str, Any] = {}
     if (root / "BOUNDARIES.yaml").is_file():
-        b_raw = _read_yaml(root / "BOUNDARIES.yaml")
-        boundaries_list = [str(item) for item in (b_raw.get("hard_boundaries") or [])]
-        if isinstance(b_raw.get("action_thresholds"), dict):
-            boundary_thresholds = b_raw["action_thresholds"]
+        boundaries = BoundariesPack.model_validate(_read_yaml(root / "BOUNDARIES.yaml"))
+        boundaries_list = boundaries.hard_boundaries
+        boundary_thresholds = boundaries.action_thresholds
 
     appraisal_profile: dict[str, dict[str, float]] = {}
     if (root / "APPRAISAL.yaml").is_file():
@@ -186,8 +204,13 @@ def load_character_pack(pack_dir: Path | str) -> dict[str, Any]:
     skills: list[dict[str, Any]] = []
     skills_dir = root / "SKILLS"
     if skills_dir.is_dir():
-        for skill_file in sorted(skills_dir.glob("*.yaml")):
-            skills.append(_read_yaml(skill_file))
+        for skill_file in sorted(skills_dir.iterdir()):
+            if skill_file.suffix in {".yaml", ".yml"} and skill_file.is_file():
+                skill = SkillPack.model_validate(_read_yaml(skill_file))
+                skills.append(skill.model_dump(exclude_unset=True))
+    skill_ids = [skill["skill_id"] for skill in skills]
+    if len(skill_ids) != len(set(skill_ids)):
+        raise ValueError("duplicate_character_skill")
 
     voice_summary = profile.get("voice") or (voice_doc.splitlines()[0] if voice_doc else "")
     return {

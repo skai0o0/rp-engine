@@ -227,6 +227,15 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
     if (branchIdParam && id.test(branchIdParam)) {
       url.searchParams.set("branch_id", branchIdParam);
     }
+    if (path.length === 3 && path[0] === "worlds" && path[2] === "export") {
+      const version = request.nextUrl.searchParams.get("version");
+      if (version !== null) {
+        if (!/^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$/.test(version)) {
+          return reject(422, "invalid_request");
+        }
+        url.searchParams.set("version", version);
+      }
+    }
     const limitParam = request.nextUrl.searchParams.get("limit");
     if (limitParam && /^\d{1,3}$/.test(limitParam)) {
       url.searchParams.set("limit", limitParam);
