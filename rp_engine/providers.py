@@ -276,7 +276,9 @@ class HostedProvider:
                 if profile.provider == "openrouter":
                     raw = await self._openrouter(profile, stage, text, metrics)
                 else:
-                    raw = await self._google(profile, stage, text, metrics)
+                    raw = await self._google(
+                        profile, stage, text, metrics, context.get("steps", [])
+                    )
                 payload = _parse_output(raw, stage.contract)
         except TimeoutError:
             code = "provider_timeout"
@@ -400,13 +402,30 @@ class HostedProvider:
         return call.function.arguments
 
     async def _google(
-        self, profile: ModelProfile, stage: _Stage, text: str, metrics: dict
+        self, profile: ModelProfile, stage: _Stage, text: str, metrics: dict, steps: list
     ) -> object:
         import httpx
         from google import genai
         from google.genai import errors, types
 
         schema = _wire_schema(stage.contract)
+        instruction = stage.output_instruction(profile.output_mode, profile.prompt_version)
+        slots = {}
+        if len(steps) > 1:
+            slots = {f"line_{i}_{s['speaker_id']}": s for i, s in enumerate(steps, 1)}
+            schema = {
+                "type": "object",
+                "properties": {
+                    key: {"type": "string", "description": f"Lời thoại cho bước {s['step_id']}."}
+                    for key, s in slots.items()
+                },
+                "required": list(slots),
+                "additionalProperties": False,
+            }
+            instruction += (
+                "\nVới cảnh nhiều bước, mỗi trường line_N của schema chứa riêng lời thoại "
+                "cho bước thứ N của kế hoạch và nhân vật ghi trong tên trường. Điền đủ mọi trường."
+            )
         generation: dict = {"max_output_tokens": stage.max_output_tokens}
         if profile.temperature is not None:
             generation["temperature"] = profile.temperature
@@ -447,9 +466,7 @@ class HostedProvider:
                     response = await client.interactions.create(
                         model=profile.model,
                         input=text,
-                        system_instruction=stage.output_instruction(
-                            profile.output_mode, profile.prompt_version
-                        ),
+                        system_instruction=instruction,
                         generation_config=generation,
                         store=False,
                         automatic_continuation=False,
@@ -479,12 +496,27 @@ class HostedProvider:
         if profile.output_mode == "json":
             if response.status != "completed" or calls:
                 raise _InvalidOutput
-            return response.output_text
-        if response.status not in ("requires_action", "completed") or len(calls) != 1:
+            output = response.output_text
+        else:
+            if response.status not in ("requires_action", "completed") or len(calls) != 1:
+                raise _InvalidOutput
+            if calls[0].name != stage.tool_name:
+                raise _InvalidOutput
+            output = calls[0].arguments
+        if not slots:
+            return output
+        try:
+            lines = json.loads(output) if isinstance(output, str) else output
+        except ValueError as error:
+            raise _InvalidOutput from error
+        if not isinstance(lines, dict) or lines.keys() != slots.keys():
             raise _InvalidOutput
-        if calls[0].name != stage.tool_name:
-            raise _InvalidOutput
-        return calls[0].arguments
+        return {
+            "messages": [
+                {"step_id": s["step_id"], "speaker_id": s["speaker_id"], "text": lines[key]}
+                for key, s in slots.items()
+            ]
+        }
 
 
 class _CallError(Exception):

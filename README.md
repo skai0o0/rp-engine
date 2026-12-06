@@ -1,5 +1,7 @@
 # RP Engine V0.6
 
+[Báo cáo nghiệm thu mốc v0.7](docs/13-V07-ACCEPTANCE.md) ghi kết quả pilot live trên hai world, kiểm thử cảnh nhiều nhân vật và các tiêu chí còn chờ đối soát.
+
 Vertical slice nhập vai tiếng Việt chạy cục bộ. Bản hiện tại gồm giao diện Adventure và Story, phân quyền Player/Author/Debug, bản đồ và nhật ký, Creator Studio, ACC, Cognitive Knowledge, Hybrid RAG và Living World DES. Trạng thái từng hạng mục server và client được ghi trong ma trận đối chiếu. [Ma trận nghiệm thu V1](docs/12-INDEPENDENT-ACCEPTANCE-MATRIX.md) · [Lộ trình](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md) · [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md).
 
 ## Tính năng qua các phiên bản

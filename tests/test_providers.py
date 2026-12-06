@@ -349,6 +349,51 @@ def test_google_structured_json_explicit_key_and_no_thoughts():
     assert not {"tools", "previous_interaction_id"}.intersection(body)
 
 
+@pytest.mark.parametrize("mode", ["json", "tool"])
+@pytest.mark.parametrize("fault", [None, "missing", "extra"])
+def test_house_turn_three_requires_one_line_per_planned_speaker(monkeypatch, mode, fault):
+    pytest.importorskip("google.genai")
+    monkeypatch.setenv("RP_EXPRESSION_OUTPUT", mode)
+    speakers = ["celine", "bella", "alice"]
+    steps = [{"step_id": f"s3.{i}", "speaker_id": name} for i, name in enumerate(speakers, 1)]
+    expected = ["Hôm qua có chuyện gì vậy?", "Cậu ấy lỡ sinh nhật chị.", "Mình hiểu rồi."]
+    keys = [f"line_{i}_{name}" for i, name in enumerate(speakers, 1)]
+
+    def google(request):
+        body = _json(request)
+        schema = (
+            body["response_format"]["schema"] if mode == "json" else body["tools"][0]["parameters"]
+        )
+        assert schema["required"] == keys
+        assert set(schema["properties"]) == set(keys)
+        lines = dict(reversed(list(zip(keys, expected, strict=True))))
+        if fault == "missing":
+            del lines[keys[1]]
+        elif fault == "extra":
+            lines["line_4_bella"] = "..."
+        response_step = (
+            {"type": "model_output", "content": [{"type": "text", "text": json.dumps(lines)}]}
+            if mode == "json"
+            else {
+                "type": "function_call",
+                "id": "call-1",
+                "name": "emit_roleplay_turn",
+                "arguments": lines,
+            }
+        )
+        return httpx.Response(200, json=_call_google_response([response_step]))
+
+    provider, requests = _mock_provider(google=google)
+    if fault:
+        with pytest.raises(ProviderError, match="provider_invalid_output"):
+            asyncio.run(provider.express({"steps": steps}))
+    else:
+        assert asyncio.run(provider.express({"steps": steps})).payload == {
+            "messages": [dict(step, text=line) for step, line in zip(steps, expected, strict=True)]
+        }
+    assert len(requests) == 1
+
+
 def test_google_terminal_tool_does_not_submit_tool_results(monkeypatch):
     pytest.importorskip("google.genai")
     monkeypatch.setenv("RP_EXPRESSION_MODEL", "gemma-4-26b-a4b-it")
