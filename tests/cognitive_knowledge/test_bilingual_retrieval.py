@@ -13,9 +13,12 @@ def test_held_out_bilingual_retrieval_and_event_metadata():
     assert set(report["by_language"]) == {"vi-VN", "en-US"}
     for language in report["by_language"].values():
         assert language["labelled"] == 4
-        assert language["recall_at_3"] >= 0.75
+        assert language["recall_at_3"] == 1.0
         assert language["filter_violations"] == 0
     assert all(row["reference_tokens_est"] <= 1200 for row in report["cases"])
+    polite_vi = next(row for row in report["cases"] if row["case"] == "polite_deferral_vi")
+    assert polite_vi["rank"] is not None and polite_vi["rank"] <= 3
+    assert polite_vi["retrieved"][polite_vi["rank"] - 1] == "vi_prag_de_tinh_sau"
 
 
 @pytest.mark.parametrize("mismatch", [

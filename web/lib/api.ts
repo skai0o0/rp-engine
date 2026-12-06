@@ -19,6 +19,7 @@ export type Intent =
 export type Segment = {
   kind: Intent;
   target?: string;
+  targets?: string[];
   text?: string;
   topic?: string;
   volume?: Volume;

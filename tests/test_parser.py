@@ -185,3 +185,41 @@ def test_unmarked_free_text_gets_uncertain_modality_and_skips_state_mutation():
     assert projected["claims"] == {}
     assert projected["facts"] == state["facts"]
     assert projected["relationships"] == state["relationships"]
+
+
+def test_multi_target_segment_validation_and_wave_emote():
+    import pytest
+    from pydantic import ValidationError
+
+    from rp_engine.contracts import Segment
+
+    seg = Segment(kind="say", targets=["alice", "bella", "alice"], text="Chào hai người")
+    assert seg.target == "alice"
+    assert seg.targets == ["alice", "bella"]
+
+    with pytest.raises(ValidationError):
+        Segment(kind="open", target="kitchen_door", targets=["kitchen_door"])
+    with pytest.raises(ValidationError):
+        Segment(kind="say", target="celine", targets=["alice", "bella"], text="Sai target")
+
+    world = _world()
+    state = initial_state("golden")
+    state["positions"]["bella"] = "living_room"
+
+    waved = parse_free_text("*vẫy tay với Alice rồi nhìn sang Bella*", world, state)
+    assert waved == [
+        {
+            "kind": "emote",
+            "target": "alice",
+            "targets": ["alice", "bella"],
+            "text": "vẫy tay với Alice rồi nhìn sang Bella",
+        }
+    ]
+    unquoted = parse_free_text(
+        "Mẹ tôi phải nhập viện.", world, state, allow_unquoted_speech=True
+    )
+    assert unquoted == [{"kind": "say", "text": "Mẹ tôi phải nhập viện."}]
+    intended = parse_free_text(
+        'Tôi định "nói dối"', world, state, allow_unquoted_speech=True
+    )
+    assert intended[0]["kind"] == "intention" and intended[0]["modality"] == "intended"

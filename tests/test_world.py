@@ -327,6 +327,58 @@ class WorldTest(unittest.TestCase):
             "Cửa mở rồi, cậu có nghe tớ nói không?",
         )
 
+    def test_combined_interact_and_say_preserves_forbidden_outcomes_and_heard_events(self):
+        start = initial_state()
+        projected, cognition = project_turn(
+            start,
+            [
+                {"kind": "interact", "target": "alice", "text": "Tôi nắm lấy tay Alice"},
+                {"kind": "say", "target": "alice", "text": "Cậu bình tĩnh nghe tôi nói nhé?"},
+            ],
+        )
+        alice_actor = next(a for a in cognition["actors"] if a["npc_id"] == "alice")
+        ask_opt = next(opt for opt in alice_actor["options"] if opt["intent"] == "ask")
+        self.assertEqual(ask_opt["evidence_ids"], ["e1.2"])
+        resp_opt = next(opt for opt in alice_actor["options"] if opt["intent"] == "respond")
+        self.assertEqual(set(resp_opt["evidence_ids"]), {"e1.1", "e1.2"})
+
+        with self.assertRaisesRegex(ProposalError, "invalid_intent"):
+            plan_turn(
+                projected,
+                cognition,
+                {
+                    "candidates": [
+                        {
+                            "npc_id": "alice",
+                            "intent": "ask",
+                            "evidence_ids": ["e1.2", "e1.1"],
+                            "fact_ids": [],
+                        }
+                    ]
+                },
+            )
+
+        prospective, expr = plan_turn(
+            projected,
+            cognition,
+            {
+                "candidates": [
+                    {
+                        "npc_id": "alice",
+                        "intent": "respond",
+                        "evidence_ids": ["e1.2", "e1.1"],
+                        "fact_ids": [],
+                    }
+                ]
+            },
+        )
+        step = expr["steps"][0]
+        self.assertIn("accept_physical_contact", step["forbidden_outcomes"])
+        self.assertIn("treat_emotion_as_consent", step["forbidden_outcomes"])
+        self.assertEqual([ev["kind"] for ev in step["heard_events"]], ["interact", "say"])
+        self.assertEqual(prospective["conversation"]["last_speaker_id"], "alice")
+        self.assertEqual(prospective["conversation"]["turns_since_spoke"]["alice"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

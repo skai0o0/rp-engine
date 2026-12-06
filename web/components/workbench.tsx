@@ -1,6 +1,17 @@
 "use client";
 
-import { Braces, CircleAlert, Plus, RefreshCw, Sparkles, Volume2 } from "lucide-react";
+import {
+  BookOpen,
+  Braces,
+  CircleAlert,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightOpen,
+  SlidersHorizontal,
+  Sparkles,
+  Volume2,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
@@ -32,16 +43,19 @@ import {
   type WorldInfo,
 } from "../lib/api";
 import { scenarios } from "../lib/copy";
+import { Timeline } from "./chat-feed";
 import { CinematicStage } from "./cinematic-stage";
 import { Composer, type QueueItem } from "./composer";
 import { CreatorStudioDialog } from "./creator-studio";
-import { Inspector, Timeline } from "./panels";
+import { Inspector, type DrawerTab } from "./inspector-drawer";
+import { MobileBottomSheet, MobileDrawer, NpcPresenceStrip } from "./mobile-sheets";
+import { SidebarRail } from "./sidebar-rail";
 import { SuggestedActionsBar } from "./world-views";
 
 const PRESENTATION_STORAGE_KEY = "rp-workbench-presentation";
-
 const STORAGE_KEY = "rp-workbench-session";
 const sessionId = /^[\w-]{1,128}$/;
+
 const DEFAULT_WORLDS: WorldInfo[] = [
   {
     id: "house",
@@ -67,6 +81,7 @@ function savedSession() {
     return null;
   }
 }
+
 function remember(id: string | null) {
   try {
     if (id) {
@@ -87,7 +102,7 @@ export function Workbench() {
   const [knowledgeStatus, setKnowledgeStatus] = useState<KnowledgeStatus | null>(null);
   const [accPresets, setAccPresets] = useState<AccPreset[]>([]);
   const [accPreview, setAccPreview] = useState<{ branchId: string; data: AccPreview } | null>(null);
-  const [presentationMode, setPresentationMode] = useState<PresentationMode>("adventure");
+  const [presentationMode, setPresentationMode] = useState<PresentationMode>("story");
   const [focusReading, setFocusReading] = useState(false);
   const [showHud, setShowHud] = useState(true);
   const [showCinematicStage, setShowCinematicStage] = useState(false);
@@ -113,13 +128,63 @@ export function Workbench() {
   const [uncertain, setUncertain] = useState<Attempt | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [inspector, setInspector] = useState<InspectorData | null>(null);
-  const [inspectorScope, setInspectorScope] = useState<VisibilityScope>("debug");
-  const presentation = presentationData?.scope === inspectorScope &&
-    presentationData.session_id === session?.id && presentationData.branch_id === session?.branch_id
-      ? presentationData : null;
+  const [inspectorScope, setInspectorScope] = useState<VisibilityScope>("player");
   const [clearFreeSignal, setClearFreeSignal] = useState(0);
+  const [insertTokenSignal, setInsertTokenSignal] = useState<{ id: number; token: string } | null>(
+    null
+  );
+
+  // Shell & responsive state
+  const [isCompact, setIsCompact] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  const [rightSheetOpen, setRightSheetOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>("scene");
+  const [inspectorSubTab, setInspectorSubTab] = useState<"characters" | "decision" | "acc">("characters");
+  const [optionsOpen, setOptionsOpen] = useState(false);
+
   const actionLock = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
+
+  const presentation =
+    presentationData?.scope === inspectorScope &&
+    presentationData.session_id === session?.id &&
+    presentationData.branch_id === session?.branch_id
+      ? presentationData
+      : null;
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const sync = () => {
+      setIsCompact(mq.matches);
+      if (!mq.matches) {
+        setLeftDrawerOpen(false);
+        setRightSheetOpen(false);
+      }
+    };
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (optionsRef.current && !optionsRef.current.contains(e.target as Node)) {
+        setOptionsOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setOptionsOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [optionsOpen]);
 
   const refreshSessionsList = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -356,6 +421,22 @@ export function Workbench() {
 
   const pending = Boolean(watch);
   const writesLocked = booting || Boolean(busy) || pending || Boolean(uncertain) || needsRefresh;
+
+  function insertComposerToken(token: string) {
+    setInsertTokenSignal((prev) => ({ id: (prev?.id ?? 0) + 1, token }));
+    if (isCompact) setRightSheetOpen(false);
+  }
+
+  function openCreatorStudio() {
+    setOptionsOpen(false);
+    setLeftDrawerOpen(false);
+    setStudioOpen(true);
+    void Promise.allSettled([
+      api.assets().then((r) => setAssets(r.assets)),
+      api.communityWorlds().then((r) => setCommunityWorlds(r.packages)),
+    ]);
+  }
+
   function run(label: string, operation: () => Promise<void>) {
     if (actionLock.current) return;
     actionLock.current = true;
@@ -368,6 +449,7 @@ export function Workbench() {
         setBusy("");
       });
   }
+
   function refresh() {
     if (pending || booting) return;
     const id = session?.id ?? restorable;
@@ -391,6 +473,7 @@ export function Workbench() {
       }
     });
   }
+
   function create(next: Scenario) {
     if (writesLocked) return;
     const match = scenarioOptions.find((opt) => opt.value === next);
@@ -398,9 +481,11 @@ export function Workbench() {
       const fresh = await api.create(next, match?.worldId);
       setQueue([]);
       apply(fresh);
+      setLeftDrawerOpen(false);
       void checkHealth();
     });
   }
+
   function requestCreate() {
     if (writesLocked) return;
     if (!session) {
@@ -410,6 +495,7 @@ export function Workbench() {
     setConfirm({ type: "create", scenario });
     dialog.current?.showModal();
   }
+
   function switchBranch(branch: string) {
     if (!session || writesLocked || branch === session.branch_id) return;
     const current = session;
@@ -428,6 +514,7 @@ export function Workbench() {
       }
     });
   }
+
   function requestSwitch(branch: string) {
     if (writesLocked || !session || branch === session.branch_id) return;
     if (!queue.length) {
@@ -437,14 +524,17 @@ export function Workbench() {
     setConfirm({ type: "switch", branch });
     dialog.current?.showModal();
   }
+
   function selectSavedSession(targetId: string) {
     if (writesLocked || !targetId || targetId === session?.id) return;
     run("Đang chuyển phiên…", async () => {
       const fresh = await api.session(targetId);
       setQueue([]);
       apply(fresh);
+      setLeftDrawerOpen(false);
     });
   }
+
   function removeSavedSession(targetId: string) {
     if (writesLocked || !targetId) return;
     run("Đang xóa phiên…", async () => {
@@ -460,9 +550,11 @@ export function Workbench() {
       await refreshSessionsList();
     });
   }
+
   useEffect(() => {
     setAccPreview(null);
   }, [session?.id, session?.branch_id]);
+
   async function exportCurrentSession(targetId: string) {
     try {
       return await api.exportSession(targetId, inspectorScope);
@@ -471,11 +563,14 @@ export function Workbench() {
       return null;
     }
   }
+
   async function importSavedSession(payload: Record<string, unknown>) {
     const fresh = await api.importSession(payload);
     setQueue([]);
     apply(fresh);
+    setLeftDrawerOpen(false);
   }
+
   function changeGenre(nextGenre: string) {
     if (!session || writesLocked || !nextGenre || nextGenre === (session.genre ?? "slice_of_life"))
       return;
@@ -489,6 +584,7 @@ export function Workbench() {
       apply(fresh);
     });
   }
+
   function saveAcc(next: {
     enabled: boolean;
     mode: AccMode;
@@ -510,6 +606,7 @@ export function Workbench() {
       setAccPreview(null);
     });
   }
+
   async function previewAcc(draftText?: string) {
     if (!session) return;
     try {
@@ -522,6 +619,7 @@ export function Workbench() {
       setProblem(errorCopy(error));
     }
   }
+
   function switchPresentation(nextMode: PresentationMode) {
     setPresentationMode(nextMode);
     try {
@@ -530,6 +628,7 @@ export function Workbench() {
       /* Storage optional. */
     }
   }
+
   async function refreshWorldsList() {
     const res = await api.worlds();
     if (res.worlds.length) setWorlds(res.worlds);
@@ -564,10 +663,7 @@ export function Workbench() {
     await refreshAssetsList();
     setPresentationRev((n) => n + 1);
   }
-  async function publishCustomWorld(
-    worldId: string,
-    body: Parameters<typeof api.publishWorld>[1]
-  ) {
+  async function publishCustomWorld(worldId: string, body: Parameters<typeof api.publishWorld>[1]) {
     await api.publishWorld(worldId, body);
     await refreshCommunityList();
   }
@@ -575,6 +671,7 @@ export function Workbench() {
     await api.installCommunityWorld(packageId, customId);
     await Promise.all([refreshWorldsList(), refreshCommunityList()]);
   }
+
   function updatePlugins(enabled: boolean, modules: Record<string, boolean>) {
     if (!session || writesLocked) return;
     const current = session;
@@ -589,6 +686,7 @@ export function Workbench() {
       setPresentationRev((n) => n + 1);
     });
   }
+
   function runPluginAction(action: "unlock_skill" | "craft_item" | "equip_item", targetId: string) {
     if (!session || writesLocked) return;
     const current = session;
@@ -603,18 +701,22 @@ export function Workbench() {
       setPresentationRev((n) => n + 1);
     });
   }
+
   async function fetchReplay(sessionIdValue: string, scopeValue: VisibilityScope) {
     return api.replay(sessionIdValue, scopeValue);
   }
+
   function selectCustomWorld(worldId: string, scenarioId: string) {
     if (writesLocked) return;
     run("Đang mở thế giới…", async () => {
       const fresh = await api.create(scenarioId, worldId);
       setQueue([]);
       apply(fresh);
+      setLeftDrawerOpen(false);
       void checkHealth();
     });
   }
+
   function renameCurrentSession(title: string) {
     if (!session || writesLocked || !title.trim()) return;
     run("Đang đổi tên phiên…", async () => {
@@ -622,6 +724,7 @@ export function Workbench() {
       apply(fresh);
     });
   }
+
   function sendQuickSegments(segments: Segment[]) {
     if (writesLocked || !session || !segments.length) return;
     post({
@@ -635,13 +738,16 @@ export function Workbench() {
       },
     });
   }
+
   function handleMapNavigate(destinationId: string, doorId: string | null, doorState: string | null) {
     const segments: Segment[] = [
       ...(doorId && doorState !== "open" ? [{ kind: "open" as const, target: doorId }] : []),
       { kind: "move" as const, target: destinationId },
     ];
+    if (isCompact) setRightSheetOpen(false);
     sendQuickSegments(segments);
   }
+
   async function reconcile(id: string) {
     try {
       apply(await api.session(id));
@@ -649,6 +755,7 @@ export function Workbench() {
       setNeedsRefresh(true);
     }
   }
+
   function post(attempt: Attempt) {
     run(attempt.kind === "turn" ? "Đang gửi lượt…" : "Đang gửi yêu cầu thử lại…", async () => {
       try {
@@ -668,7 +775,6 @@ export function Workbench() {
       } catch (error) {
         const status = error instanceof ApiError ? error.status : 503;
         if (status >= 500) {
-          // Do not issue a second logical write if the first may have reached the server.
           setUncertain(attempt);
           setProblem(
             "Chưa xác nhận được máy chủ đã nhận yêu cầu. Gửi lại bằng cùng mã yêu cầu để tránh tạo lượt trùng."
@@ -681,6 +787,7 @@ export function Workbench() {
       }
     });
   }
+
   function send() {
     if (writesLocked || !session || !queue.some((item) => item.segment.kind !== "thought")) return;
     post({
@@ -694,6 +801,7 @@ export function Workbench() {
       },
     });
   }
+
   function sendFreeText(rawText: string, defaultTarget?: string) {
     if (writesLocked || !session || !rawText.replace(/\([^()]*\)/g, "").trim()) return;
     post({
@@ -708,6 +816,7 @@ export function Workbench() {
       },
     });
   }
+
   function retry(genId?: string, retryMode: RetryMode = "expression", recompileAcc = false) {
     const targetGenId = genId ?? generation?.id;
     const isLatest = !genId || genId === generation?.id;
@@ -732,6 +841,7 @@ export function Workbench() {
       },
     });
   }
+
   async function editTurn(genId: string, rawText: string, recompileAcc = false) {
     if (writesLocked || !session || !rawText.replace(/\([^()]*\)/g, "").trim() || queue.length)
       return;
@@ -751,12 +861,14 @@ export function Workbench() {
       setTrackError(false);
     });
   }
+
   function cancelCurrentGeneration() {
     if (!session || !generation || generation.status !== "running") return;
     run("Đang hủy lượt…", async () => {
       await api.cancelGeneration(session.id, generation.id);
     });
   }
+
   function confirmAction() {
     dialog.current?.close();
     if (confirm?.type === "create") create(confirm.scenario);
@@ -771,283 +883,386 @@ export function Workbench() {
         : mode === "offline"
           ? "Mất kết nối"
           : "Đang kết nối";
+
+  const sidebarNode = (
+    <SidebarRail
+      session={session}
+      scenario={scenario}
+      scenarioOptions={scenarioOptions}
+      onScenarioChange={setScenario}
+      onRequestCreate={requestCreate}
+      onRefresh={refresh}
+      refreshDisabled={booting || Boolean(busy) || pending}
+      restorable={restorable}
+      writesLocked={writesLocked}
+      genres={knowledgeStatus?.genres ?? []}
+      onChangeGenre={changeGenre}
+      sessionsList={sessionsList}
+      onSelectSession={selectSavedSession}
+      onRenameSession={renameCurrentSession}
+      onDeleteSession={removeSavedSession}
+      onExportSession={exportCurrentSession}
+      onImportSession={importSavedSession}
+      onSwitchBranch={requestSwitch}
+      inspectorScope={inspectorScope}
+      onScopeChange={setInspectorScope}
+      onOpenStudio={openCreatorStudio}
+    />
+  );
+
+  const inspectorNode = (
+    <Inspector
+      session={session}
+      presentation={presentation}
+      showHud={showHud}
+      generation={generation}
+      inspector={
+        inspector?.scope === inspectorScope && inspector.branch_id === session?.branch_id
+          ? inspector
+          : null
+      }
+      accPresets={accPresets}
+      accPreview={
+        accPreview?.data.view_scope === inspectorScope && accPreview.branchId === session?.branch_id
+          ? accPreview.data
+          : null
+      }
+      onSaveAcc={saveAcc}
+      onPreviewAcc={previewAcc}
+      inspectorScope={inspectorScope}
+      onScopeChange={setInspectorScope}
+      locked={writesLocked}
+      onMapNavigate={handleMapNavigate}
+      onUpdatePlugins={updatePlugins}
+      onPluginAction={runPluginAction}
+      onMentionActor={(name) => insertComposerToken(`@${name} `)}
+      activeTab={drawerTab}
+      onTabChange={setDrawerTab}
+      activeSubTab={inspectorSubTab}
+      onSubTabChange={setInspectorSubTab}
+    />
+  );
+
+  const isFocusReading = presentationMode === "story" && focusReading;
+
   return (
     <div
-      className="workbench-root"
+      className="workbench-root app-shell"
       data-presentation={presentationMode}
-      data-focus-reading={presentationMode === "story" && focusReading ? "true" : "false"}
+      data-focus-reading={isFocusReading ? "true" : "false"}
+      data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
     >
       <a href="#workbench-title" className="skip-link">
         Đến bàn nhập vai
       </a>
-      <header className="masthead">
-        <div className="shell masthead-inner">
+
+      <header className="topbar">
+        <div className="topbar-left">
+          {isCompact ? (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Mở thanh điều hướng"
+              aria-expanded={leftDrawerOpen}
+              onClick={() => setLeftDrawerOpen(true)}
+            >
+              <Menu size={19} aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={sidebarCollapsed ? "Mở thanh bên" : "Thu gọn thanh bên"}
+              aria-expanded={!sidebarCollapsed}
+              onClick={() => setSidebarCollapsed((prev) => !prev)}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen size={18} aria-hidden="true" />
+              ) : (
+                <PanelLeftClose size={18} aria-hidden="true" />
+              )}
+            </button>
+          )}
+
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
-              <Braces size={21} />
+              <Braces size={18} />
             </span>
-            <span>
-              RP <strong>Workbench</strong>
+            <span className="brand-name">
+              RP <strong>Lab</strong>
             </span>
-            <span className="build-version">V0.6</span>
+            <span className="build-version">V0.9</span>
           </div>
-          <div className="masthead-controls">
-            <div className="mode-tabs" role="group" aria-label="Chế độ hiển thị">
-              <button
-                type="button"
-                className={`tab-pill${presentationMode === "adventure" ? " active" : ""}`}
-                aria-pressed={presentationMode === "adventure"}
-                onClick={() => switchPresentation("adventure")}
-              >
-                Adventure
-              </button>
-              <button
-                type="button"
-                className={`tab-pill${presentationMode === "story" ? " active" : ""}`}
-                aria-pressed={presentationMode === "story"}
-                onClick={() => switchPresentation("story")}
-              >
-                Story
-              </button>
-            </div>
+
+          <h1 id="workbench-title" tabIndex={-1} className="topbar-title">
+            {session ? currentScenarioLabel : "Phòng nhập vai"}
+          </h1>
+        </div>
+
+        <div className="topbar-right">
+          <div className="mode-tabs" role="group" aria-label="Chế độ hiển thị">
             <button
               type="button"
-              className={`tab-pill${showHud ? " active" : ""}`}
-              aria-pressed={showHud}
-              onClick={() => setShowHud((prev) => !prev)}
+              className={`tab-pill${presentationMode === "story" ? " active" : ""}`}
+              aria-pressed={presentationMode === "story"}
+              onClick={() => switchPresentation("story")}
             >
-              HUD Mục tiêu
+              Story
             </button>
             <button
               type="button"
-              className={`tab-pill${showCinematicStage ? " active" : ""}`}
-              aria-pressed={showCinematicStage}
-              onClick={() => setShowCinematicStage((prev) => !prev)}
+              className={`tab-pill${presentationMode === "adventure" ? " active" : ""}`}
+              aria-pressed={presentationMode === "adventure"}
+              onClick={() => switchPresentation("adventure")}
             >
-              Sân khấu VN
+              Adventure
             </button>
-            {presentationMode === "story" && (
-              <button
-                type="button"
-                className={`tab-pill${focusReading ? " active" : ""}`}
-                aria-pressed={focusReading}
-                onClick={() => setFocusReading((prev) => !prev)}
-              >
-                Đọc tập trung
-              </button>
+          </div>
+
+          <span
+            className={`tag connection topbar-connection ${
+              mode === "offline" ? "danger" : mode ? "green" : "neutral"
+            }`}
+            role="status"
+          >
+            <span className="dot" aria-hidden="true" />
+            {modeCopy}
+          </span>
+
+          <div className="options-menu-wrap" ref={optionsRef}>
+            <button
+              type="button"
+              className={`icon-button${optionsOpen ? " active" : ""}`}
+              aria-label="Tùy chọn"
+              aria-expanded={optionsOpen}
+              aria-haspopup="menu"
+              onClick={() => setOptionsOpen((prev) => !prev)}
+            >
+              <SlidersHorizontal size={18} aria-hidden="true" />
+            </button>
+            {optionsOpen && (
+              <div className="options-popover" role="menu" aria-label="Tùy chọn giao diện">
+                <div className="options-popover-status">
+                  <span
+                    className={`tag connection ${
+                      mode === "offline" ? "danger" : mode ? "green" : "neutral"
+                    }`}
+                  >
+                    <span className="dot" aria-hidden="true" />
+                    {modeCopy}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showHud}
+                  aria-pressed={showHud}
+                  className={`tab-pill options-item${showHud ? " active" : ""}`}
+                  onClick={() => setShowHud((prev) => !prev)}
+                >
+                  HUD Mục tiêu
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showCinematicStage}
+                  aria-pressed={showCinematicStage}
+                  className={`tab-pill options-item${showCinematicStage ? " active" : ""}`}
+                  onClick={() => setShowCinematicStage((prev) => !prev)}
+                >
+                  Sân khấu VN
+                </button>
+                {presentationMode === "story" && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={focusReading}
+                    aria-pressed={focusReading}
+                    className={`tab-pill options-item${focusReading ? " active" : ""}`}
+                    onClick={() => setFocusReading((prev) => !prev)}
+                  >
+                    <BookOpen size={14} aria-hidden="true" /> Đọc tập trung
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={ttsEnabled}
+                  aria-pressed={ttsEnabled}
+                  className={`tab-pill options-item${ttsEnabled ? " active" : ""}`}
+                  onClick={() => setTtsEnabled((prev) => !prev)}
+                >
+                  <Volume2 size={14} aria-hidden="true" /> Giọng đọc
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tab-pill options-item"
+                  onClick={openCreatorStudio}
+                >
+                  <Sparkles size={14} aria-hidden="true" /> Creator Studio
+                </button>
+              </div>
             )}
-            <button
-              type="button"
-              className={`tab-pill${ttsEnabled ? " active" : ""}`}
-              aria-pressed={ttsEnabled}
-              onClick={() => setTtsEnabled((prev) => !prev)}
-            >
-              <Volume2 size={13} aria-hidden="true" /> Giọng đọc
-            </button>
-            <button
-              type="button"
-              className="tab-pill"
-              onClick={() => {
-                setStudioOpen(true);
-                void Promise.allSettled([
-                  api.assets().then((r) => setAssets(r.assets)),
-                  api.communityWorlds().then((r) => setCommunityWorlds(r.packages)),
-                ]);
-              }}
-            >
-              <Sparkles size={13} aria-hidden="true" /> Creator Studio
-            </button>
-            <span
-              className={`tag connection ${mode === "offline" ? "danger" : mode ? "green" : "neutral"}`}
-              role="status"
-            >
-              <span className="dot" aria-hidden="true" />
-              {modeCopy}
-            </span>
           </div>
+
+          {isCompact && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Mở bảng cảnh"
+              aria-expanded={rightSheetOpen}
+              onClick={() => setRightSheetOpen(true)}
+            >
+              <PanelRightOpen size={19} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </header>
-      <main className="shell workbench">
-        <div className="workspace-header">
-          <div className="workspace-title">
-            <div className="eyebrow">
-              <span aria-hidden="true" /> Không gian nhập vai
-            </div>
-            <h1 id="workbench-title" tabIndex={-1}>
-              Bàn nhập vai
-            </h1>
-            <p>
-              {session ? (
-                <>
-                  Kịch bản đang mở: <strong>{currentScenarioLabel}</strong>
-                </>
-              ) : (
-                "Chọn một kịch bản để bắt đầu câu chuyện."
-              )}
-            </p>
-          </div>
-          <form
-            className="session-tools"
-            onSubmit={(event) => {
-              event.preventDefault();
-              requestCreate();
-            }}
-          >
-            <div className="scenario-control">
-              <label className="field-label" htmlFor="scenario">
-                Kịch bản
-              </label>
-              <select
-                id="scenario"
-                value={scenario}
-                disabled={writesLocked}
-                onChange={(event) => setScenario(event.target.value as Scenario)}
-              >
-                {scenarioOptions.map((item) => (
-                  <option key={`${item.worldId}:${item.value}`} value={item.value}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button type="submit" className="button secondary" disabled={writesLocked}>
-              <Plus size={17} aria-hidden="true" />
-              {session ? "Phiên mới" : "Mở phiên"}
-            </button>
-            <button
-              type="button"
-              className="icon-button reload"
-              disabled={booting || Boolean(busy) || pending}
-              aria-label={session || restorable ? "Tải lại phiên" : "Kiểm tra lại kết nối"}
-              title={session || restorable ? "Tải lại phiên" : "Kiểm tra lại kết nối"}
-              onClick={refresh}
-            >
-              <RefreshCw size={18} aria-hidden="true" />
-            </button>
-          </form>
-        </div>
-        {(booting || busy) && (
-          <p className="workspace-status" role="status">
-            {busy || "Đang khôi phục phiên…"}
-          </p>
+
+      <div className="app-body">
+        {!isCompact && !sidebarCollapsed && !isFocusReading && (
+          <aside className="sidebar-rail" aria-label="Điều hướng và phiên">
+            {sidebarNode}
+          </aside>
         )}
-        {(problem || trackError || needsRefresh || uncertain) && (
-          <div className="notice">
-            <p role="alert">
-              <CircleAlert size={18} aria-hidden="true" />
-              <span>
-                {problem ||
-                  (trackError
-                    ? "Tạm mất kết nối trong lúc đồng bộ. Hệ thống sẽ kiểm tra lại tự động."
-                    : needsRefresh
-                      ? "Hãy tải lại phiên trước khi gửi thêm thay đổi."
-                      : "Yêu cầu trước chưa được xác nhận.")}
-              </span>
-            </p>
-            {uncertain && (
-              <button
-                type="button"
-                className="button secondary"
-                disabled={Boolean(busy) || pending}
-                onClick={() => post(uncertain)}
-              >
-                Gửi lại yêu cầu
-              </button>
-            )}
-            {needsRefresh && !pending && !uncertain && (
-              <button
-                type="button"
-                className="button secondary"
-                disabled={Boolean(busy)}
-                onClick={refresh}
-              >
-                Tải lại phiên
-              </button>
-            )}
-          </div>
-        )}
-        <nav className="jump-links" aria-label="Đi nhanh trong bàn nhập vai">
-          <a href="#composer-title">Soạn lượt</a>
-          <a href="#scene-title">Xem cảnh</a>
-        </nav>
-        <div className="work-grid">
-          <div className="story-column">
-            {showCinematicStage && session && presentation?.cinematic && (
-              <CinematicStage
-                session={session}
-                cinematic={presentation.cinematic}
-                chapter={presentation.chapter}
-                scope={inspectorScope}
-                ttsEnabled={ttsEnabled}
-                onToggleTts={() => setTtsEnabled((prev) => !prev)}
-                onFetchReplay={fetchReplay}
-              />
-            )}
-            <Timeline
-              session={session}
-              presentationMode={presentationMode}
-              presentation={presentation}
-              ttsEnabled={ttsEnabled}
-              generation={generation}
-              tracking={pending}
-              polling={polling}
-              locked={writesLocked || Boolean(queue.length)}
-              onRetry={retry}
-              onEditTurn={editTurn}
-              onCancel={cancelCurrentGeneration}
-              cancelDisabled={Boolean(busy)}
-              onSwitchBranch={requestSwitch}
-            />
-            {session && presentation && (
-              <SuggestedActionsBar
-                actions={presentation.suggested_actions}
-                disabled={writesLocked}
-                onPick={(act) => sendQuickSegments([act.segment])}
-              />
-            )}
-            <Composer
-              key={`${session?.id}:${session?.branch_id}`}
-              session={session}
-              queue={queue}
-              onQueue={setQueue}
-              onSend={send}
-              onSendFreeText={sendFreeText}
-              clearFreeSignal={clearFreeSignal}
-              disabled={!session || writesLocked}
-            />
-          </div>
-          <Inspector
+
+        <main className="center-workspace">
+          {(booting || busy || problem || trackError || needsRefresh || uncertain) && (
+            <div className="workspace-banners">
+              <div className="chat-column">
+                {(booting || busy) && (
+                  <p className="workspace-status" role="status">
+                    {busy || "Đang khôi phục phiên…"}
+                  </p>
+                )}
+                {(problem || trackError || needsRefresh || uncertain) && (
+                  <div className="notice">
+                    <p role="alert">
+                      <CircleAlert size={18} aria-hidden="true" />
+                      <span>
+                        {problem ||
+                          (trackError
+                            ? "Tạm mất kết nối trong lúc đồng bộ. Hệ thống sẽ kiểm tra lại tự động."
+                            : needsRefresh
+                              ? "Hãy tải lại phiên trước khi gửi thêm thay đổi."
+                              : "Yêu cầu trước chưa được xác nhận.")}
+                      </span>
+                    </p>
+                    {uncertain && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={Boolean(busy) || pending}
+                        onClick={() => post(uncertain)}
+                      >
+                        Gửi lại yêu cầu
+                      </button>
+                    )}
+                    {needsRefresh && !pending && !uncertain && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={Boolean(busy)}
+                        onClick={refresh}
+                      >
+                        Tải lại phiên
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <Timeline
             session={session}
+            presentationMode={presentationMode}
             presentation={presentation}
-            showHud={showHud}
-            sessionsList={sessionsList}
-            generation={generation}
-            inspector={inspector?.scope === inspectorScope && inspector.branch_id === session?.branch_id ? inspector : null}
-            genres={knowledgeStatus?.genres ?? []}
-            onChangeGenre={changeGenre}
-            accPresets={accPresets}
-            accPreview={accPreview?.data.view_scope === inspectorScope && accPreview.branchId === session?.branch_id ? accPreview.data : null}
-            onSaveAcc={saveAcc}
-            onPreviewAcc={previewAcc}
             inspectorScope={inspectorScope}
-            onScopeChange={setInspectorScope}
-            locked={writesLocked}
-            onSwitch={requestSwitch}
-            onSelectSession={selectSavedSession}
-            onRenameSession={renameCurrentSession}
-            onDeleteSession={removeSavedSession}
-            onExportSession={exportCurrentSession}
-            onImportSession={importSavedSession}
-            onMapNavigate={handleMapNavigate}
-            onUpdatePlugins={updatePlugins}
-            onPluginAction={runPluginAction}
+            ttsEnabled={ttsEnabled}
+            generation={generation}
+            tracking={pending}
+            polling={polling}
+            locked={writesLocked || Boolean(queue.length)}
+            currentScenarioLabel={currentScenarioLabel}
+            onQuickStart={requestCreate}
+            headerAddon={
+              showCinematicStage && session && presentation?.cinematic ? (
+                <CinematicStage
+                  session={session}
+                  cinematic={presentation.cinematic}
+                  chapter={presentation.chapter}
+                  scope={inspectorScope}
+                  ttsEnabled={ttsEnabled}
+                  onToggleTts={() => setTtsEnabled((prev) => !prev)}
+                  onFetchReplay={fetchReplay}
+                />
+              ) : null
+            }
+            footerAddon={
+              session && presentation && presentation.suggested_actions.length > 0 ? (
+                <div className="suggested-dock">
+                  <SuggestedActionsBar
+                    actions={presentation.suggested_actions}
+                    disabled={writesLocked}
+                    onPick={(act) => sendQuickSegments([act.segment])}
+                  />
+                </div>
+              ) : null
+            }
+            onRetry={retry}
+            onEditTurn={editTurn}
+            onCancel={cancelCurrentGeneration}
+            cancelDisabled={Boolean(busy)}
+            onSwitchBranch={requestSwitch}
           />
-        </div>
-        <footer className="workspace-footer">
-          <span>RP Engine / Workbench V0.6</span>
-          <span>Chỉ sử dụng trong môi trường riêng.</span>
-        </footer>
-      </main>
+
+          {isCompact && session && session.scene.nearby.length > 0 && (
+            <NpcPresenceStrip
+              actors={session.scene.nearby}
+              disabled={writesLocked}
+              onInsertToken={insertComposerToken}
+            />
+          )}
+
+          <Composer
+            key={`${session?.id}:${session?.branch_id}`}
+            session={session}
+            queue={queue}
+            onQueue={setQueue}
+            onSend={send}
+            onSendFreeText={sendFreeText}
+            clearFreeSignal={clearFreeSignal}
+            insertTokenSignal={insertTokenSignal}
+            disabled={!session || writesLocked}
+          />
+        </main>
+
+        {!isCompact && !isFocusReading && (
+          <div className="inspector-rail">{inspectorNode}</div>
+        )}
+      </div>
+
+      {isCompact && (
+        <>
+          <MobileDrawer
+            open={leftDrawerOpen}
+            title="Điều hướng & Phiên"
+            onClose={() => setLeftDrawerOpen(false)}
+          >
+            {sidebarNode}
+          </MobileDrawer>
+          <MobileBottomSheet
+            open={rightSheetOpen}
+            title="Cảnh & Nhật ký"
+            onClose={() => setRightSheetOpen(false)}
+          >
+            {inspectorNode}
+          </MobileBottomSheet>
+        </>
+      )}
+
       <CreatorStudioDialog
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
@@ -1065,6 +1280,7 @@ export function Workbench() {
         onDeleteWorld={removeCustomWorld}
         onSelectCustomWorld={selectCustomWorld}
       />
+
       <dialog
         ref={dialog}
         className="confirm-dialog"

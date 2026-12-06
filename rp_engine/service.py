@@ -609,6 +609,7 @@ class TurnService:
                     base_state,
                     default_target=req.default_target,
                     private_thoughts=ephemeral_thoughts,
+                    allow_unquoted_speech=True,
                 )
             else:
                 parsed = [segment.model_dump(exclude_none=True) for segment in (req.segments or [])]
@@ -993,6 +994,9 @@ class TurnService:
                         text_bits = []
                         if heard := st.get("heard_speech"):
                             text_bits.append(str(heard.get("text", "")))
+                        for he in st.get("heard_events") or []:
+                            if he.get("text"):
+                                text_bits.append(str(he["text"]))
                         text_bits.extend(str(mem) for mem in (st.get("memories") or [])[:max_scan])
                         entities = (
                             {sid_actor}

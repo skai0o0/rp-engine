@@ -12,6 +12,14 @@ const moduleLabels: { id: PluginModuleId; label: string }[] = [
   { id: "factions", label: "Phe phái" },
 ];
 
+const slotLabels: Record<string, string> = {
+  weapon: "Vũ khí",
+  armor: "Trang phục",
+  accessory: "Phụ kiện",
+  tool: "Dụng cụ",
+  charm: "Bùa hộ mệnh",
+};
+
 export function GameplayPluginsPanel({
   plugins,
   locked,
@@ -69,17 +77,17 @@ export function GameplayPluginsPanel({
   const xpPct = g ? Math.min(100, Math.round((g.xp / Math.max(1, g.next_level_xp)) * 100)) : 0;
 
   return (
-    <section className="panel" aria-labelledby="gameplay-plugins-title">
-      <header className="panel-header">
+    <section className="drawer-section" aria-labelledby="gameplay-plugins-title">
+      <header className="drawer-section-head">
         <div className="panel-heading">
-          <Swords size={20} className="section-icon" aria-hidden="true" />
+          <Swords size={18} className="section-icon" aria-hidden="true" />
           <h2 id="gameplay-plugins-title">Plugin Phiêu lưu (RPG)</h2>
         </div>
         <span className={`tag ${enabled ? "green" : "neutral"}`}>
           {enabled ? "Đang bật" : "Tắt · Tùy chọn"}
         </span>
       </header>
-      <div className="inspector-body">
+      <div className="inspector-stack">
         <div className="session-actions">
           <button
             type="button"
@@ -320,7 +328,7 @@ export function GameplayPluginsPanel({
                   <div className="pill-wrap">
                     {Object.entries(g.equipment).map(([slot, equippedId]) => (
                       <span key={slot} className="tag neutral">
-                        {slot}: {equippedId ?? "Trống"}
+                        {slotLabels[slot] ?? slot}: {equippedId ?? "Trống"}
                       </span>
                     ))}
                   </div>

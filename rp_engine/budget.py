@@ -20,6 +20,7 @@ def order_cognition_for_cache(context: dict) -> dict:
     actor_key_order = (
         "npc_id",
         "name",
+        "address_level",
         "directly_addressed",
         "boundaries",
         "appraisal_profile",
@@ -74,6 +75,7 @@ def order_expression_for_cache(context: dict) -> dict:
         "facts",
         "forbidden_outcomes",
         "heard_speech",
+        "heard_events",
     )
     ordered: dict = {}
     if "steps" in context:

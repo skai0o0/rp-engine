@@ -1,4 +1,9 @@
-from rp_engine.decision import apply_dynamic_updates, arbitrate_speakers, compute_utility
+from rp_engine.decision import (
+    apply_dynamic_updates,
+    arbitrate_speakers,
+    compute_speaker_score,
+    compute_utility,
+)
 from rp_engine.world import _world, initial_state, plan_turn, project_turn
 from rp_engine.worlds import load_world
 
@@ -185,3 +190,57 @@ def test_forgive_fully_boundary_is_data_driven_not_actor_id_hardcoded():
         },
     )
     assert "forgive_fully" in expr["steps"][0]["forbidden_outcomes"]
+
+
+def test_three_tier_address_level_and_conversation_fairness():
+    world = _world()
+    state = initial_state()
+    actor = world["actors"]["celine"]
+    scores = {
+        "goal_alignment": 0.6,
+        "emotional_alignment": 0.6,
+        "social_benefit": 0.6,
+        "personal_cost": 0.4,
+    }
+    u_direct = compute_utility(actor, scores, address_level="direct", open_questions_count=0)
+    u_group = compute_utility(actor, scores, address_level="group_broadcast", open_questions_count=0)
+    u_over = compute_utility(actor, scores, address_level="overheard", open_questions_count=0)
+    assert u_direct > u_group > u_over
+
+    s_group = compute_speaker_score(
+        actor,
+        u_group,
+        address_level="group_broadcast",
+        recent_speak_count=0,
+        open_questions_count=0,
+    )
+    s_over = compute_speaker_score(
+        actor,
+        u_over,
+        address_level="overheard",
+        recent_speak_count=0,
+        open_questions_count=0,
+    )
+    assert s_group > s_over
+    s_cooled = compute_speaker_score(
+        actor,
+        u_group,
+        address_level="group_broadcast",
+        recent_speak_count=0,
+        open_questions_count=0,
+        on_cooldown=True,
+    )
+    assert round(s_group - s_cooled, 2) == 0.15
+
+    # Defensive handling when conversation key is absent in legacy/minimal state
+    minimal_state = {k: v for k, v in state.items() if k != "conversation"}
+    selected = [
+        (
+            "alice",
+            {"intent": "respond", "is_preset": False, "address_level": "group_broadcast"},
+            {"npc_id": "alice", "intent": "respond", "evidence_ids": ["e1.1"], "fact_ids": []},
+        )
+    ]
+    admitted, trace = arbitrate_speakers(world, minimal_state, selected, actor_memory_ids={})
+    assert [row[0] for row in admitted] == ["alice"]
+    assert trace[0]["address_level"] == "group_broadcast"

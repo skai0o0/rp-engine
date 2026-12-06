@@ -48,7 +48,7 @@ class ModelProfile:
     route: str | None = None
     reasoning: str = "auto"
     temperature: float | None = None
-    prompt_version: str = "v1"
+    prompt_version: str = "v2"
 
 
 # Alternatives are selectable profiles, not an ordered runtime fallback chain.
@@ -565,14 +565,14 @@ def configured_model_profiles() -> tuple[ModelProfile, ModelProfile]:
             route,
             reasoning,
             _optional_temperature("RP_COGNITION_TEMPERATURE"),
-            os.environ.get("RP_COGNITION_PROMPT_VERSION", "v1").strip(),
+            os.environ.get("RP_COGNITION_PROMPT_VERSION", "v2").strip(),
         ),
         ModelProfile(
             "google_ai_studio",
             expression,
             _output_mode("RP_EXPRESSION_OUTPUT"),
             temperature=_optional_temperature("RP_EXPRESSION_TEMPERATURE"),
-            prompt_version=os.environ.get("RP_EXPRESSION_PROMPT_VERSION", "v1").strip(),
+            prompt_version=os.environ.get("RP_EXPRESSION_PROMPT_VERSION", "v2").strip(),
         ),
     )
 

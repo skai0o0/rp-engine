@@ -21,6 +21,7 @@ import type {
   Session,
   VisibilityScope,
 } from "../lib/api";
+import { messageKindLabels, timeOfDayLabels } from "../lib/copy";
 
 const expressionLabels: Record<string, string> = {
   neutral: "Bình thản",
@@ -316,7 +317,7 @@ export function CinematicStage({
           <div className="stage-meta">
             <div>
               <span className="chapter-tag">
-                CHƯƠNG {chapter?.number ?? 1} · {cinematic.time_of_day.toUpperCase()}
+                CHƯƠNG {chapter?.number ?? 1} · {timeOfDayLabels[cinematic.time_of_day] ?? cinematic.time_of_day}
               </span>
               <h2 id="cinematic-stage-title" className="stage-title">
                 {cinematic.location_name}
@@ -389,7 +390,9 @@ export function CinematicStage({
                       </div>
                       <div className="stage-cast-actions">
                         <small>
-                          Pitch {member.voice_profile.pitch} · {member.voice_profile.tone}
+                          {scope === "player"
+                            ? `Âm sắc: ${member.voice_profile.tone}`
+                            : `Cao độ ${member.voice_profile.pitch} · ${member.voice_profile.tone}`}
                         </small>
                         <button
                           type="button"
@@ -472,7 +475,7 @@ export function CinematicStage({
               </div>
               <p className="replay-speaker">
                 <strong>{currentFrame.speaker}</strong>{" "}
-                <small>({currentFrame.kind})</small>
+                <small>({messageKindLabels[currentFrame.kind] ?? currentFrame.kind})</small>
               </p>
               <p className="replay-text">{currentFrame.text}</p>
             </div>

@@ -65,7 +65,8 @@ def compute_utility(
     actor_cfg: dict,
     scores: dict | None,
     *,
-    directly_addressed: bool,
+    directly_addressed: bool = True,
+    address_level: str | None = None,
     open_questions_count: int,
     fatigue: float = 0.0,
     anger: float = 0.0,
@@ -86,9 +87,11 @@ def compute_utility(
     cost_avoidance = 1.0 - float(values.get("personal_cost", 0.5))
 
     base = (w_goal * goal + w_emo * emo + w_soc * soc + w_cost * cost_avoidance) / total_w
-    bonus = (0.06 if directly_addressed else 0.0) + (0.04 if open_questions_count > 0 else 0.0)
+    level = address_level or ("direct" if directly_addressed else "overheard")
+    address_bonus = {"direct": 0.06, "group_broadcast": 0.03, "overheard": 0.0}.get(level, 0.0)
+    bonus = address_bonus + (0.04 if open_questions_count > 0 else 0.0)
     penalty = 0.0
-    if not directly_addressed:
+    if level == "overheard":
         penalties = (load_policy("decision_rules").get("utility_ai") or {}).get(
             "soft_constraint_penalties"
         ) or {}
@@ -103,19 +106,30 @@ def compute_speaker_score(
     actor_cfg: dict,
     utility: float,
     *,
-    directly_addressed: bool,
+    directly_addressed: bool = True,
+    address_level: str | None = None,
     recent_speak_count: int,
     open_questions_count: int,
     on_cooldown: bool = False,
+    turns_since_spoke: int | None = None,
+    pending_addressed: bool = False,
+    is_last_speaker: bool = False,
 ) -> float:
     """Compute multi-character Social Arbiter score & cooldown fairness (07-QUANTITATIVE-BANK §38)."""
     personality = actor_cfg.get("personality") or {}
     talkativeness = float(personality.get("talkativeness", 0.5))
     curiosity = float(personality.get("curiosity", 0.5))
-    response_obligation = 1.0 if directly_addressed else 0.15
+    level = address_level or ("direct" if directly_addressed else "overheard")
+    response_obligation = {"direct": 1.0, "group_broadcast": 0.65, "overheard": 0.15}.get(
+        level, 0.15
+    )
+    if pending_addressed:
+        response_obligation = max(response_obligation, 0.85)
     topic_relevance = utility
     information_value = min(1.0, 0.35 + (0.35 if open_questions_count > 0 else 0.0))
     fairness = max(0.2, 1.0 - 0.25 * recent_speak_count)
+    if turns_since_spoke is not None and turns_since_spoke >= 2:
+        fairness = min(1.0, fairness + 0.15)
 
     score = (
         0.25 * utility
@@ -126,12 +140,12 @@ def compute_speaker_score(
         + 0.10 * curiosity
         + 0.05 * fairness
     )
-    if on_cooldown and not directly_addressed:
-        cd_pen = float(
-            (load_policy("decision_rules").get("social_arbiter") or {}).get(
-                "cooldown_penalty", 0.35
-            )
-        )
+    arbiter_cfg = load_policy("decision_rules").get("social_arbiter") or {}
+    if is_last_speaker and level != "direct":
+        decay_pen = float(arbiter_cfg.get("recent_speaker_decay_penalty", 0.15))
+        score -= round(0.5 * decay_pen, 4)
+    if on_cooldown and level != "direct":
+        cd_pen = float(arbiter_cfg.get("cooldown_penalty", 0.15))
         score -= cd_pen
     return round(min(1.0, max(0.0, score)), 4)
 
@@ -463,10 +477,24 @@ def arbitrate_speakers(
     *,
     actor_memory_ids: dict[str, list[str]],
     actor_reference_ids: dict[str, list[str]] | None = None,
-    max_speakers: int = 3,
-    bystander_threshold: float = 0.50,
+    max_speakers: int | None = None,
+    bystander_threshold: float | None = None,
 ) -> tuple[list[tuple[str, dict, dict, dict]], list[dict]]:
     """Score candidates via Utility AI & Social Arbiter and enforce agency boundaries."""
+    arbiter_cfg = load_policy("decision_rules").get("social_arbiter") or {}
+    eff_max_speakers = int(
+        max_speakers if max_speakers is not None else arbiter_cfg.get("max_speakers", 3)
+    )
+    eff_threshold = float(
+        bystander_threshold
+        if bystander_threshold is not None
+        else arbiter_cfg.get("bystander_threshold", 0.43)
+    )
+    conversation = (state or {}).get("conversation") or {}
+    pending_ids = set(conversation.get("pending_addressed_ids") or [])
+    turns_since_map = conversation.get("turns_since_spoke") or {}
+    last_speaker_id = conversation.get("last_speaker_id")
+
     required_prereqs = {
         option["after"]["npc_id"] for _, option, _ in selected if option.get("after")
     }
@@ -475,6 +503,9 @@ def arbitrate_speakers(
         actor_cfg = developed_actor(world, state, npc_id)
         is_preset = bool(option.get("is_preset", True))
         directly_addressed = bool(option.get("directly_addressed", True))
+        address_level = option.get("address_level") or (
+            "direct" if directly_addressed else "overheard"
+        )
         open_count = sum(
             1
             for q in (state.get("open_questions", {}).get(npc_id) or {}).values()
@@ -487,20 +518,27 @@ def arbitrate_speakers(
             actor_cfg,
             candidate.get("scores"),
             directly_addressed=directly_addressed,
+            address_level=address_level,
             open_questions_count=open_count,
             fatigue=float(npc_needs.get("fatigue", 0.0)),
             anger=max(rel_anger, float(npc_emo.get("anger", 0.0))),
             cooperative=option.get("intent") in {"reassure", "acknowledge"},
         )
+        raw_turns_since = turns_since_map.get(npc_id)
+        turns_since = int(raw_turns_since) if raw_turns_since is not None else None
         speaker_score = compute_speaker_score(
             actor_cfg,
             utility,
             directly_addressed=directly_addressed,
+            address_level=address_level,
             recent_speak_count=_recent_speak_count(state, npc_id),
             open_questions_count=open_count,
             on_cooldown=is_speaker_on_cooldown(state, npc_id),
+            turns_since_spoke=turns_since,
+            pending_addressed=npc_id in pending_ids,
+            is_last_speaker=last_speaker_id == npc_id,
         )
-        if not is_preset and not directly_addressed:
+        if not is_preset and address_level != "direct":
             development = (state.get("character_development") or {}).get(npc_id) or {}
             intent = option["intent"]
             habit = (development.get("habits") or {}).get(intent, 0.0)
@@ -510,16 +548,17 @@ def arbitrate_speakers(
             baseline = (world["actors"][npc_id].get("personality") or {}).get(trait, 0.5)
             developed = (development.get("traits") or {}).get(trait, baseline)
             adjustment = (
-                0.04 * habit + 0.05 * (developed - baseline)
+                0.04 * habit
+                + 0.05 * (developed - baseline)
                 + 0.02 * (impulse.get("engage", 0.0) - impulse.get("withdraw", 0.0))
                 + 0.02 * (attention.get("engagement", 0.0) - attention.get("distraction", 0.0))
             )
             speaker_score = round(max(0.0, min(1.0, speaker_score + adjustment)), 4)
         admitted = (
             is_preset
-            or directly_addressed
-            or npc_id in required_prereqs
-            or speaker_score >= bystander_threshold
+            or (address_level == "direct")
+            or (npc_id in required_prereqs)
+            or (speaker_score >= eff_threshold)
         )
         scored.append(
             {
@@ -528,17 +567,18 @@ def arbitrate_speakers(
                 "candidate": candidate,
                 "is_preset": is_preset,
                 "directly_addressed": directly_addressed,
+                "address_level": address_level,
                 "utility_score": utility,
                 "speaker_score": speaker_score,
                 "admitted": admitted,
             }
         )
 
-    # Cap admitted free-play speakers at max_speakers while preserving topological order.
+    # Cap admitted free-play speakers at eff_max_speakers while preserving topological order.
     admitted_count = 0
     for item in scored:
         if item["admitted"] and not item["is_preset"] and item["npc_id"] not in required_prereqs:
-            if admitted_count >= max_speakers:
+            if admitted_count >= eff_max_speakers:
                 item["admitted"] = False
             else:
                 admitted_count += 1
@@ -611,6 +651,7 @@ def arbitrate_speakers(
                 "selected": item["admitted"],
                 "is_preset": item["is_preset"],
                 "directly_addressed": item["directly_addressed"],
+                "address_level": item["address_level"],
                 "utility_score": item["utility_score"],
                 "speaker_score": item["speaker_score"],
                 "evidence_ids": list(candidate.get("evidence_ids") or []),

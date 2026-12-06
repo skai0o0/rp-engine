@@ -164,13 +164,16 @@ def _perceive(
     *,
     kind: str,
     target: str | None,
+    targets: list[str] | None = None,
     event_id: str,
     volume: str = "normal",
-) -> list[tuple[str, bool]]:
-    """Return [(npc_id, audible_adjacent)] allowed to perceive this event."""
+) -> list[tuple[str, bool, str]]:
+    """Return [(npc_id, audible_adjacent, address_level)] allowed to perceive this event."""
     positions = state["positions"]
     actor_status = state.get("actor_status") or {}
-    receivers: list[tuple[str, bool]] = []
+    target_list = list(dict.fromkeys([*(targets or []), *([target] if target else [])]))
+    target_set = set(target_list)
+    receivers: list[tuple[str, bool, str]] = []
     for npc_id in world["actors"]:
         loc = positions[npc_id]
         status = actor_status.get(npc_id, "awake")
@@ -179,26 +182,44 @@ def _perceive(
                 if kind == "say" and volume == "shout":
                     actor_status[npc_id] = "awake"
                     state["attention"][npc_id]["alertness"] = 0.75
+                    addr_level = (
+                        "direct" if (not target_set or npc_id in target_set) else "overheard"
+                    )
                     attend_event(state, npc_id, event_id, directed=True, salience=1.0)
-                    receivers.append((npc_id, False))
+                    receivers.append((npc_id, False, addr_level))
                 continue
-            if kind == "say" and volume == "whisper" and target is not None and target != npc_id:
+            if kind == "say" and volume == "whisper" and target_set and npc_id not in target_set:
                 continue
-            if status == "busy" and target != npc_id and volume != "shout":
-                continue
+            if target_set:
+                addr_level = "direct" if npc_id in target_set else "overheard"
+            else:
+                addr_level = "group_broadcast"
             salience = {"whisper": 0.45, "normal": 0.75, "shout": 1.0}[volume]
             if kind == "emote":
                 salience = 0.55
-            if attend_event(state, npc_id, event_id, directed=target == npc_id, salience=salience):
-                receivers.append((npc_id, False))
+            if attend_event(
+                state,
+                npc_id,
+                event_id,
+                directed=(addr_level == "direct"),
+                salience=salience,
+            ):
+                receivers.append((npc_id, False, addr_level))
         elif (
             kind == "say"
             and volume == "shout"
             and status != "sleeping"
             and _passage(world, state, speaker_loc, loc) == "open"
-            and attend_event(state, npc_id, event_id, directed=target == npc_id, salience=0.85)
         ):
-            receivers.append((npc_id, True))
+            addr_level = "direct" if npc_id in target_set else "overheard"
+            if attend_event(
+                state,
+                npc_id,
+                event_id,
+                directed=(addr_level == "direct"),
+                salience=0.85,
+            ):
+                receivers.append((npc_id, True, addr_level))
     return receivers
 
 
@@ -362,7 +383,13 @@ def project_turn(
             }
         )
 
-    def complete_action(event: dict, target: str | None, witnesses: list[str]) -> None:
+    def complete_action(
+        event: dict,
+        target: str | None,
+        witnesses: list[str],
+        *,
+        targets: list[str] | None = None,
+    ) -> None:
         if action_observer is not None:
             action_observer("after_action", event)
         commit_events.append(
@@ -376,6 +403,11 @@ def project_turn(
                 "payload": {
                     **{key: event[key] for key in ("channel", "modality", "outcome")},
                     **({"target": target} if target is not None else {}),
+                    **(
+                        {"targets": list(targets)}
+                        if targets and len(targets) >= 2
+                        else {}
+                    ),
                     **({"caused_by": event["caused_by"]} if "caused_by" in event else {}),
                 },
                 "witnesses": list(dict.fromkeys([user, *witnesses])),
@@ -398,6 +430,21 @@ def project_turn(
         channel = segment_channel(kind)
         modality = segment_modality(kind, segment.get("modality"))
         target = segment.get("target")
+        raw_targets = segment.get("targets")
+        targets_list = list(
+            dict.fromkeys(
+                [
+                    *(
+                        [t for t in raw_targets if isinstance(t, str)]
+                        if isinstance(raw_targets, list)
+                        else []
+                    ),
+                    *([target] if isinstance(target, str) else []),
+                ]
+            )
+        )
+        if targets_list and target is None:
+            target = targets_list[0]
         here = positions[user]
         event = {
             "id": f"e{next_state['turn']}.{len(events) + 1}",
@@ -591,7 +638,9 @@ def project_turn(
                 event["outcome"] = "accepted" if actor["accepts_invites"] else "declined"
                 if actor["accepts_invites"]:
                     positions[target] = here
-                evidence[target].append({**event, "target": target})
+                evidence[target].append(
+                    {**event, "target": target, "address_level": "direct", "direct": True}
+                )
                 action = "nhận lời mời" if actor["accepts_invites"] else "từ chối lời mời"
                 system(f"{actor['name']} {action}.")
 
@@ -599,28 +648,33 @@ def project_turn(
             text = segment.get("text")
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
             if not isinstance(text, str) or not text.strip():
                 event["outcome"] = "empty"
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
             present_actors = _present(world, next_state)
-            if not isinstance(target, str) or target not in present_actors:
+            reachable_targets = [t for t in targets_list if t in present_actors]
+            if not targets_list or not reachable_targets:
                 event["outcome"] = "unreachable"
                 system("Người đó không có mặt ở đây.")
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
-            resolution = resolve_physical_agency(
-                world,
-                next_state,
-                target,
-                text,
-                evidence=[{"text": text}, *evidence.get(target, [])],
-            )
+            resolutions = {
+                t: resolve_physical_agency(
+                    world,
+                    next_state,
+                    t,
+                    text,
+                    evidence=[{"text": text}, *evidence.get(t, [])],
+                )
+                for t in reachable_targets
+            }
+            primary_res = resolutions[reachable_targets[0]]
             event["requires_resolution"] = True
-            event["resolution_action"] = resolution["resolution_action"]
-            event["outcome"] = resolution["outcome"]
+            event["resolution_action"] = primary_res["resolution_action"]
+            event["outcome"] = primary_res["outcome"]
             transcript.append(
                 {
                     "role": "user",
@@ -630,28 +684,36 @@ def project_turn(
                     "text": text,
                 }
             )
-            if resolution["permission_status"] == "denied":
-                system(f"{world['actors'][target]['name']} lùi lại, tránh khỏi cử chỉ của bạn.")
-            elif not resolution["accepted"]:
-                system(
-                    f"{world['actors'][target]['name']} khựng lại, chưa tỏ rõ sự đồng ý trước cử chỉ của bạn."
-                )
-            witnesses = [
-                npc_id
-                for npc_id, _ in _perceive(
-                    world, next_state, here, kind="interact", target=target, event_id=event_id
-                )
-            ]
+            for t in reachable_targets:
+                res = resolutions[t]
+                if res["permission_status"] == "denied":
+                    system(f"{world['actors'][t]['name']} lùi lại, tránh khỏi cử chỉ của bạn.")
+                elif not res["accepted"]:
+                    system(
+                        f"{world['actors'][t]['name']} khựng lại, chưa tỏ rõ sự đồng ý trước cử chỉ của bạn."
+                    )
+            perceiving = _perceive(
+                world,
+                next_state,
+                here,
+                kind="interact",
+                target=reachable_targets[0],
+                targets=reachable_targets,
+                event_id=event_id,
+            )
+            witnesses = [npc_id for npc_id, _, _ in perceiving]
             user_entries.append(
                 {"kind": "emote", "text": text, "witnesses": witnesses, "location": here}
             )
-            for actor in witnesses:
+            for actor, _, addr_level in perceiving:
+                actor_res = resolutions.get(actor, primary_res)
                 scoped = {
                     **event,
                     "text": text,
-                    "direct": actor == target,
-                    "resolution_accepted": resolution["accepted"],
-                    "extra_forbidden": list(resolution["forbidden_outcomes"]),
+                    "address_level": addr_level,
+                    "direct": addr_level in {"direct", "group_broadcast"},
+                    "resolution_accepted": actor_res["accepted"],
+                    "extra_forbidden": list(actor_res["forbidden_outcomes"]),
                 }
                 evidence[actor].append(scoped)
 
@@ -664,25 +726,34 @@ def project_turn(
                 event["modality"] = modality
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
             if not isinstance(text, str) or not text.strip():
                 event["outcome"] = "empty"
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
-            receivers = _perceive(
-                world, next_state, here, kind="say", target=target, volume=volume, event_id=event_id
-            )
             present_actors = _present(world, next_state)
-            if (
-                target is not None
-                and target not in present_actors
-                and not any(npc_id == target for npc_id, _ in receivers)
-            ):
-                event["outcome"] = "unreachable"
-                system("Người được gọi không có mặt.")
-                complete_action(event, target, [])
-                continue
+            receivers = _perceive(
+                world,
+                next_state,
+                here,
+                kind="say",
+                target=target,
+                targets=targets_list,
+                volume=volume,
+                event_id=event_id,
+            )
+            if targets_list:
+                reachable_targets = [
+                    t
+                    for t in targets_list
+                    if t in present_actors or any(npc_id == t for npc_id, _, _ in receivers)
+                ]
+                if not reachable_targets:
+                    event["outcome"] = "unreachable"
+                    system("Người được gọi không có mặt.")
+                    complete_action(event, target, [], targets=targets_list)
+                    continue
             transcript_entry: dict = {
                 "role": "user",
                 "speaker_id": user,
@@ -692,7 +763,7 @@ def project_turn(
             if modality:
                 transcript_entry["modality"] = modality
             transcript.append(transcript_entry)
-            witnesses = [npc_id for npc_id, _ in receivers]
+            witnesses = [npc_id for npc_id, _, _ in receivers]
             user_entries.append(
                 {
                     "kind": "say",
@@ -755,12 +826,13 @@ def project_turn(
                         evidence_ids=[event_id],
                     )
             duration = topic_rule.get("duration", duration)
-            for actor, adj in receivers:
+            for actor, adj, addr_level in receivers:
                 scoped = {
                     **event,
                     "text": text,
                     "volume": volume,
-                    "direct": target in (None, actor),
+                    "address_level": addr_level,
+                    "direct": addr_level in {"direct", "group_broadcast"},
                     **({"audible_adjacent": True} if adj else {}),
                 }
                 if modality:
@@ -773,17 +845,18 @@ def project_turn(
             text = segment.get("text")
             if blocked_by:
                 event.update(outcome="blocked", caused_by=blocked_by)
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
             if not isinstance(text, str) or not text.strip():
                 event["outcome"] = "empty"
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
             witnesses = _present(world, next_state)
-            if target is not None and target not in witnesses:
+            reachable_targets = [t for t in targets_list if t in witnesses]
+            if targets_list and not reachable_targets:
                 event["outcome"] = "unreachable"
                 system("Người được nhắc đến không có mặt.")
-                complete_action(event, target, [])
+                complete_action(event, target, [], targets=targets_list)
                 continue
             transcript.append(
                 {
@@ -794,17 +867,26 @@ def project_turn(
                     "text": text,
                 }
             )
-            perceiving = [
-                npc_id
-                for npc_id, _ in _perceive(
-                    world, next_state, here, kind="emote", target=target, event_id=event_id
-                )
-            ]
+            perceiving_rows = _perceive(
+                world,
+                next_state,
+                here,
+                kind="emote",
+                target=reachable_targets[0] if reachable_targets else None,
+                targets=reachable_targets if targets_list else None,
+                event_id=event_id,
+            )
+            perceiving = [npc_id for npc_id, _, _ in perceiving_rows]
             user_entries.append(
                 {"kind": "emote", "text": text, "witnesses": list(perceiving), "location": here}
             )
-            for actor in perceiving:
-                scoped = {**event, "text": text, "direct": target in (None, actor)}
+            for actor, _, addr_level in perceiving_rows:
+                scoped = {
+                    **event,
+                    "text": text,
+                    "address_level": addr_level,
+                    "direct": addr_level in {"direct", "group_broadcast"},
+                }
                 evidence[actor].append(scoped)
 
         elif kind in ("look", "wait"):
@@ -821,12 +903,27 @@ def project_turn(
             ev_witnesses = perceiving
         elif kind == "invite" and isinstance(target, str) and target in world["actors"]:
             ev_witnesses = list(dict.fromkeys([user, target, *_present(world, next_state)]))
-        complete_action(event, target, ev_witnesses)
+        complete_action(
+            event,
+            target,
+            ev_witnesses,
+            targets=targets_list if kind in {"say", "emote", "interact"} else None,
+        )
 
     _apply_schedule(world, next_state, state["clock_seconds"])
     advance_living_world(world, next_state, state["clock_seconds"])
     addressed_npcs = {
-        npc_id for npc_id, evs in evidence.items() if any(ev.get("direct") for ev in evs)
+        npc_id
+        for npc_id, evs in evidence.items()
+        if any(
+            ev.get("address_level") == "direct"
+            or (
+                ev.get("address_level", "direct" if ev.get("direct") else "overheard")
+                == "group_broadcast"
+                and (next_state.get("actor_status") or {}).get(npc_id, "awake") != "busy"
+            )
+            for ev in evs
+        )
     }
     for npc_id in addressed_npcs:
         interrupt_actor_activity(next_state, npc_id, reason="addressed")
@@ -843,7 +940,16 @@ def project_turn(
         })
     actors, options = _scope(world, next_state, evidence, memory_ranker=memory_ranker)
     memory_ids = {actor["npc_id"]: [m["id"] for m in actor["memories"]] for actor in actors}
-    context: dict = {"events": events, "actors": actors}
+    conv = next_state.get("conversation") or {}
+    context: dict = {
+        "events": events,
+        "actors": actors,
+        "conversation": {
+            "last_speaker_id": conv.get("last_speaker_id"),
+            "pending_addressed_ids": list(conv.get("pending_addressed_ids") or []),
+            "turns_since_spoke": dict(conv.get("turns_since_spoke") or {}),
+        },
+    }
     if entity_requests:
         context["entity_requests"] = entity_requests
     knowledge_meta: dict = {}
@@ -948,8 +1054,24 @@ def _scope(
 ) -> tuple[list[dict], dict]:
     user = world["player"]["id"]
     opts = {}
+    addr_rank = {"direct": 0, "group_broadcast": 1, "overheard": 2}
     for npc_id, items in evidence.items():
         visible = state["positions"][npc_id] == state["positions"][user]
+        heard_events = [
+            {
+                "event_id": item["id"],
+                "kind": item["kind"],
+                "speaker_id": user,
+                "text": item["text"] if len(item["text"]) <= 400 else item["text"][:399] + "…",
+                "address_level": item.get(
+                    "address_level", "direct" if item.get("direct") else "overheard"
+                ),
+            }
+            for item in items
+            if (visible or item.get("audible_adjacent"))
+            and isinstance(item.get("text"), str)
+            and item.get("text")
+        ]
         per_actor = []
         for item in reversed(items):
             if item["kind"] == "invite":
@@ -962,6 +1084,8 @@ def _scope(
                             "priority": 0,
                             "is_preset": True,
                             "directly_addressed": True,
+                            "address_level": "direct",
+                            "event_kind": "invite",
                             "cue": "Từ chối lời mời; không đi theo."
                             if declined
                             else "Xác nhận đã nhận lời mời.",
@@ -989,6 +1113,8 @@ def _scope(
                         "evidence_id": item["id"],
                         "is_preset": True,
                         "directly_addressed": True,
+                        "address_level": item.get("address_level", "direct"),
+                        "event_kind": item["kind"],
                     }
                     for rule in matching
                 )
@@ -999,7 +1125,11 @@ def _scope(
                     "speaker_id": user,
                     "text": item["text"] if len(item["text"]) <= 400 else item["text"][:399] + "…",
                 }
-                direct = bool(item["direct"])
+                addr_level = item.get(
+                    "address_level", "direct" if item.get("direct") else "overheard"
+                )
+                direct = addr_level in {"direct", "group_broadcast"}
+                priority = 2 if addr_level == "direct" else (1 if addr_level == "group_broadcast" else -1)
                 extra_forbidden = list(item.get("extra_forbidden") or [])
                 intents = (
                     ("decline", "respond", "reassure")
@@ -1019,9 +1149,12 @@ def _scope(
                         "intent": intent,
                         "evidence_id": item["id"],
                         "heard_speech": heard,
+                        **({"heard_events": heard_events} if heard_events else {}),
+                        "event_kind": item["kind"],
                         "is_preset": False,
                         "directly_addressed": direct,
-                        "priority": 1 if direct else -1,
+                        "address_level": addr_level,
+                        "priority": priority,
                         **({"forbidden_outcomes": extra_forbidden} if extra_forbidden else {}),
                     }
                     for intent in intents
@@ -1071,10 +1204,49 @@ def _scope(
             for g in (state.get("goals") or {}).get(npc_id, [])
             if g.get("status") == "active"
         ]
+        actor_address_level = min(
+            (
+                opt.get(
+                    "address_level",
+                    "direct" if opt.get("directly_addressed", True) else "overheard",
+                )
+                for opt in per_actor
+            ),
+            key=lambda lvl: addr_rank.get(lvl, 2),
+        )
+        cognition_options: list[dict] = []
+        merged_idx: dict[tuple, int] = {}
+        for option in per_actor:
+            opt_facts = list(option.get("fact_ids", []))
+            after_dict = (
+                {key: option["after"][key] for key in ("npc_id", "intent")}
+                if option.get("after")
+                else None
+            )
+            merge_key = (
+                option["intent"],
+                tuple(sorted(opt_facts)),
+                tuple(sorted(after_dict.items())) if after_dict else None,
+            )
+            if merge_key in merged_idx:
+                existing = cognition_options[merged_idx[merge_key]]
+                if option["evidence_id"] not in existing["evidence_ids"]:
+                    existing["evidence_ids"].append(option["evidence_id"])
+            else:
+                merged_idx[merge_key] = len(cognition_options)
+                cognition_options.append(
+                    {
+                        "intent": option["intent"],
+                        "evidence_ids": [option["evidence_id"]],
+                        "fact_ids": opt_facts,
+                        **({"after": after_dict} if after_dict else {}),
+                    }
+                )
         actor_entry = {
             "npc_id": npc_id,
             "name": world["actors"][npc_id]["name"],
-            "directly_addressed": any(opt.get("directly_addressed", True) for opt in per_actor),
+            "address_level": actor_address_level,
+            "directly_addressed": actor_address_level in {"direct", "group_broadcast"},
             "relationship": deepcopy(state["relationships"][npc_id]),
             "attention": deepcopy(state["attention"][npc_id]),
             "habits": deepcopy(state["character_development"][npc_id]["habits"]),
@@ -1084,19 +1256,7 @@ def _scope(
             "open_questions": open_qs,
             "evidence": evidence[npc_id],
             "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
-            "options": [
-                {
-                    "intent": option["intent"],
-                    "evidence_ids": [option["evidence_id"]],
-                    "fact_ids": list(option.get("fact_ids", [])),
-                    **(
-                        {"after": {key: option["after"][key] for key in ("npc_id", "intent")}}
-                        if option.get("after")
-                        else {}
-                    ),
-                }
-                for option in per_actor
-            ],
+            "options": cognition_options,
         }
         actor_emo = {
             k: v
@@ -1152,6 +1312,48 @@ def mock_proposal(context: dict) -> dict:
     return {"candidates": candidates, **({"entity_proposals": proposals} if proposals else {})}
 
 
+def _merge_matched_options(matching_by_eid: list[dict]) -> dict:
+    addr_rank = {"direct": 0, "group_broadcast": 1, "overheard": 2}
+    ranked = sorted(
+        matching_by_eid,
+        key=lambda opt: (
+            -opt.get("priority", 1),
+            0 if opt.get("event_kind") == "say" else 1,
+        ),
+    )
+    merged_option = deepcopy(ranked[0])
+    merged_forbidden: list[str] = []
+    for opt in matching_by_eid:
+        for outcome in opt.get("forbidden_outcomes") or []:
+            if outcome not in merged_forbidden:
+                merged_forbidden.append(outcome)
+    if merged_forbidden:
+        merged_option["forbidden_outcomes"] = merged_forbidden
+    say_speech = next(
+        (
+            opt["heard_speech"]
+            for opt in matching_by_eid
+            if opt.get("event_kind") == "say" and "heard_speech" in opt
+        ),
+        None,
+    )
+    if say_speech is not None:
+        merged_option["heard_speech"] = deepcopy(say_speech)
+    best_addr = min(
+        (
+            opt.get(
+                "address_level",
+                "direct" if opt.get("directly_addressed", True) else "overheard",
+            )
+            for opt in matching_by_eid
+        ),
+        key=lambda lvl: addr_rank.get(lvl, 2),
+    )
+    merged_option["address_level"] = best_addr
+    merged_option["directly_addressed"] = best_addr in {"direct", "group_broadcast"}
+    return merged_option
+
+
 def _select(proposal: dict, options: dict) -> list[tuple[str, dict, dict]]:
     selected = {}
     candidate_by_actor = {}
@@ -1183,22 +1385,26 @@ def _select(proposal: dict, options: dict) -> list[tuple[str, dict, dict]]:
             or not set(evidence_ids) <= {option["evidence_id"] for option in options[actor]}
         ):
             raise ProposalError("invalid_evidence")
-        matching = [
-            option
-            for option in options[actor]
-            if option["intent"] == intent and option["evidence_id"] in evidence_ids
-        ]
-        if not matching:
-            raise ProposalError("invalid_intent")
         if len(set(fact_ids)) != len(fact_ids):
             raise ProposalError("invalid_fact")
-        match = next(
-            (option for option in matching if set(fact_ids) == set(option.get("fact_ids", []))),
-            None,
-        )
-        if match is None:
-            raise ProposalError("invalid_fact")
-        selected[actor] = match
+        matching_by_eid: list[dict] = []
+        for eid in evidence_ids:
+            eid_matches = [
+                option
+                for option in options[actor]
+                if option["intent"] == intent
+                and option["evidence_id"] == eid
+                and set(fact_ids) == set(option.get("fact_ids", []))
+            ]
+            if not eid_matches:
+                has_intent = any(
+                    option["intent"] == intent and option["evidence_id"] == eid
+                    for option in options[actor]
+                )
+                raise ProposalError("invalid_fact" if has_intent else "invalid_intent")
+            matching_by_eid.append(eid_matches[0])
+
+        selected[actor] = _merge_matched_options(matching_by_eid)
         candidate_by_actor[actor] = candidate
 
     # Dependencies, not proposal order, determine which public speaker goes first.
@@ -1285,14 +1491,43 @@ def plan_turn(
                 and not option.get("after")
                 and npc_id not in used_prereq_actors
             ):
-                pool_opts = [
-                    opt
-                    for opt in (turn["options"].get(npc_id) or [])
-                    if not opt.get("is_preset", True)
-                    and not opt.get("after")
-                    and opt["evidence_id"] in candidate.get("evidence_ids", [])
-                ]
-                alt_opts = [o for o in pool_opts if f"{npc_id}:{o['intent']}" not in excludes]
+                actor_opts = turn["options"].get(npc_id) or []
+                eids = list(candidate.get("evidence_ids") or [])
+                cand_facts = set(candidate.get("fact_ids") or [])
+                candidate_intents = list(
+                    dict.fromkeys(
+                        opt["intent"]
+                        for opt in actor_opts
+                        if not opt.get("is_preset", True)
+                        and not opt.get("after")
+                        and opt["evidence_id"] in eids
+                        and set(opt.get("fact_ids", [])) == cand_facts
+                        and f"{npc_id}:{opt['intent']}" not in excludes
+                    )
+                )
+                alt_opts: list[dict] = []
+                for alt_intent in candidate_intents:
+                    per_eid: list[dict] = []
+                    supported_all = True
+                    for eid in eids:
+                        eid_match = next(
+                            (
+                                opt
+                                for opt in actor_opts
+                                if opt["intent"] == alt_intent
+                                and opt["evidence_id"] == eid
+                                and not opt.get("is_preset", True)
+                                and not opt.get("after")
+                                and set(opt.get("fact_ids", [])) == cand_facts
+                            ),
+                            None,
+                        )
+                        if eid_match is None:
+                            supported_all = False
+                            break
+                        per_eid.append(eid_match)
+                    if supported_all and per_eid:
+                        alt_opts.append(_merge_matched_options(per_eid))
                 if alt_opts:
                     open_cnt = sum(
                         1
@@ -1305,6 +1540,7 @@ def plan_turn(
                             developed_actor(world, state, npc_id),
                             candidate.get("scores"),
                             directly_addressed=bool(opt.get("directly_addressed", True)),
+                            address_level=opt.get("address_level"),
                             open_questions_count=open_cnt,
                         )
                         scored_opts.append(
@@ -1382,7 +1618,7 @@ def plan_turn(
         sec_intent = candidate.get("secondary_intent", "none")
         if allow_multi_intent and sec_intent in _INTENTS and sec_intent != intent:
             step["secondary_intent"] = sec_intent
-        for key in ("cue", "heard_speech"):
+        for key in ("cue", "heard_speech", "heard_events"):
             if key in option:
                 step[key] = deepcopy(option[key])
         forbidden = list(option.get("forbidden_outcomes") or [])
@@ -1436,12 +1672,42 @@ def plan_turn(
                 questions[question_id]["status"] = "resolved"
                 followup = option["followup_question"]
                 questions[followup["id"]] = {"text": followup["text"], "status": "open"}
-        if not option.get("directly_addressed", True):
+        addr_lvl = option.get("address_level")
+        needs_cooldown = (
+            (addr_lvl != "direct")
+            if addr_lvl is not None
+            else (not option.get("directly_addressed", True))
+        )
+        if needs_cooldown:
             cooldown_s = int(
                 (load_engine_config().get("decision") or {}).get("speaker_cooldown_seconds", 30)
             )
             set_speaker_cooldown(state, npc_id, cooldown_s)
         steps.append(step)
+    conv = state.setdefault(
+        "conversation",
+        {"last_speaker_id": None, "pending_addressed_ids": [], "turns_since_spoke": {}},
+    )
+    spoken_ids = [npc_id for npc_id, _, _, _ in arbitrated]
+    spoken_set = set(spoken_ids)
+    direct_addressed_ids = [
+        npc_id
+        for npc_id, opts_list in (turn.get("options") or {}).items()
+        if any(opt.get("address_level") == "direct" for opt in opts_list)
+    ]
+    prev_pending = [
+        aid for aid in (conv.get("pending_addressed_ids") or []) if aid not in spoken_set
+    ]
+    new_pending = [aid for aid in direct_addressed_ids if aid not in spoken_set]
+    conv["pending_addressed_ids"] = list(dict.fromkeys([*prev_pending, *new_pending]))
+    conv["last_speaker_id"] = spoken_ids[-1] if spoken_ids else user
+    turns_since = dict(conv.get("turns_since_spoke") or {})
+    for npc_id in present:
+        if npc_id in spoken_set:
+            turns_since[npc_id] = 0
+        else:
+            turns_since[npc_id] = int(turns_since.get(npc_id, 0)) + 1
+    conv["turns_since_spoke"] = turns_since
     if post_appraisals:
         turn_knowledge["post_appraisals"] = post_appraisals
     update_goals(world, state)

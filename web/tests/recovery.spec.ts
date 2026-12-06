@@ -37,6 +37,10 @@ async function snapshot(page: Page, url: string) {
 type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 
 async function submitSample(page: Page, index: number) {
+  const structuredTab = page.getByRole("tab", { name: "Có cấu trúc" });
+  if ((await structuredTab.getAttribute("aria-selected")) !== "true") {
+    await structuredTab.click();
+  }
   await page.getByLabel("Lượt mẫu", { exact: true }).selectOption(String(index));
   await page.getByRole("button", { name: "Nạp mẫu" }).click();
   const response = page.waitForResponse((resp) => resp.url().endsWith("/turns") && resp.status() === 202);

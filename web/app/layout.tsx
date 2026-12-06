@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "RP Workbench — Bàn nhập vai",
-  description: "Theo dõi câu chuyện, sắp xếp hành động và kiểm tra trạng thái cảnh trong RP Engine.",
+  title: "RP Lab V0.9 — Không gian nhập vai",
+  description: "Trò chuyện nhập vai đa nhân vật, theo dõi diễn biến cảnh và cốt truyện trong RP Engine.",
   icons: { icon: "/icon.svg" },
 };
 

@@ -182,6 +182,8 @@ def test_prompt_versions_pin_both_requests_and_expression_retry_after_restart(
 ):
     pytest.importorskip("openai")
     pytest.importorskip("google.genai")
+    monkeypatch.setenv("RP_COGNITION_PROMPT_VERSION", "v1")
+    monkeypatch.setenv("RP_EXPRESSION_PROMPT_VERSION", "v1")
     temp_prompts = tmp_path / "prompts"
     for role in ("cognition", "expression"):
         target = temp_prompts / role
@@ -540,6 +542,14 @@ def test_stage_system_instructions_enforce_exact_contracts():
         and "forbidden_outcomes" in exp_sys
         and "mảng messages rỗng" in exp_sys
     )
+    versions = providers.resolve_prompt_versions(provider.cognition, provider.expression)
+    assert versions["cognition"].startswith("v2:")
+    assert versions["expression"].startswith("v2:")
+    v1_cog, v1_exp = (
+        providers._prompt("cognition", "v1")[1],
+        providers._prompt("expression", "v1")[1],
+    )
+    assert "options" in v1_cog and "tiếng Việt" in v1_exp
 
 
 def test_fenced_json_local_repair_is_strict():

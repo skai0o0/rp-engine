@@ -20,6 +20,10 @@ def ensure_living_state(world: dict[str, Any], state: dict[str, Any]) -> None:
     activities = state.setdefault("activities", {})
     tasks = state.setdefault("activity_tasks", {})
     state.setdefault("speaker_cooldowns", {})
+    state.setdefault(
+        "conversation",
+        {"last_speaker_id": None, "pending_addressed_ids": [], "turns_since_spoke": {}},
+    )
     now = int(state.get("clock_seconds", 0))
     for npc_id, actor_cfg in (world.get("actors") or {}).items():
         label = str(activities.get(npc_id) or actor_cfg.get("initial_activity") or "idle")
@@ -86,10 +90,14 @@ def refresh_attention(world: dict, state: dict) -> None:
         task = state["activity_tasks"].get(npc_id) or {}
         active = task.get("status") == "running"
         fatigue = float((state.get("needs", {}).get(npc_id) or {}).get("fatigue", 0.0))
+        if status == "busy" and active:
+            distraction = round(min(0.85, max(float(task.get("priority", 0.5)), 0.65) * 0.75), 3)
+        else:
+            distraction = round(float(task.get("priority", 0.5)) * 0.75 if active else 0.0, 3)
         attention[npc_id] = {
             "primary_focus": task.get("id") if active else None,
             "alertness": round(0.0 if status == "sleeping" else max(0.2, 0.9 - fatigue * 0.7), 3),
-            "distraction": round(float(task.get("priority", 0.5)) * 0.75 if active else 0.0, 3),
+            "distraction": distraction,
             "engagement": 0.0,
         }
 

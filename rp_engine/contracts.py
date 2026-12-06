@@ -78,6 +78,7 @@ class Segment(Contract):
         "ooc",
     ]
     target: Key | None = None
+    targets: list[Key] | None = Field(default=None, min_length=1, max_length=8)
     text: Text | None = None
     topic: Key | None = None
     volume: Volume | None = None
@@ -91,13 +92,26 @@ class Segment(Contract):
 
     @model_validator(mode="after")
     def check_fields(self):
-        if (
-            self.kind in {"open", "close", "move", "invite", "take", "drop", "use"}
-            and not self.target
-        ):
-            raise ValueError("target is required")
-        if self.kind == "interact" and (not self.target or not self.text):
-            raise ValueError("target and text are required")
+        if self.targets is not None:
+            self.targets = list(dict.fromkeys(self.targets))
+        if self.kind in {"open", "close", "move", "invite", "take", "drop", "use"}:
+            if self.targets is not None:
+                raise ValueError("targets is not allowed for single-target physical actions")
+            if not self.target:
+                raise ValueError("target is required")
+        if self.kind == "interact":
+            if (not self.target and not self.targets) or not self.text:
+                raise ValueError("target and text are required")
+            if self.targets is not None:
+                if self.target is None:
+                    self.target = self.targets[0]
+                elif self.target not in self.targets:
+                    raise ValueError("target conflicts with targets")
+        if self.kind in {"say", "emote"} and self.targets is not None:
+            if self.target is None:
+                self.target = self.targets[0]
+            elif self.target not in self.targets:
+                raise ValueError("target conflicts with targets")
         if self.kind in _TEXT_KINDS and not self.text:
             raise ValueError("text is required")
         if self.text and self.kind not in _TEXT_KINDS:
@@ -107,11 +121,23 @@ class Segment(Contract):
         if self.volume is not None and self.kind != "say":
             raise ValueError("volume is only allowed on dialogue")
         if self.kind == "discover_entity":
-            if self.entity_type is None or self.target is not None or len(self.text or "") > 80:
+            if (
+                self.entity_type is None
+                or self.target is not None
+                or self.targets is not None
+                or len(self.text or "") > 80
+            ):
                 raise ValueError("a discovery requires an entity type and a name")
         elif self.entity_type is not None:
             raise ValueError("entity type is only allowed on discovery")
-        if self.target and self.kind in {"thought", "emotion", "intention", "ooc", "wait", "look"}:
+        if (self.target or self.targets is not None) and self.kind in {
+            "thought",
+            "emotion",
+            "intention",
+            "ooc",
+            "wait",
+            "look",
+        }:
             raise ValueError("target is not allowed")
         return self
 

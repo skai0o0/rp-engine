@@ -1,0 +1,561 @@
+{
+  "id": "campus_life_nem",
+  "name": "Đời sống Sinh viên · Lớp K48",
+  "format": "rp-engine-world-v0.6",
+  "default_genre": "slice_of_life",
+  "clock_seconds": 45000,
+  "player": {
+    "id": "user",
+    "name": "Nem"
+  },
+  "locations": {
+    "nem_room": {
+      "name": "Phòng trọ Nem"
+    },
+    "hallway": {
+      "name": "Hành lang dãy trọ"
+    },
+    "campus_quad": {
+      "name": "Sân trường ĐH Kinh tế"
+    },
+    "library": {
+      "name": "Thư viện"
+    },
+    "tao_dan_park": {
+      "name": "Công viên Tao Đàn"
+    }
+  },
+  "edges": [
+    {
+      "ends": [
+        "nem_room",
+        "hallway"
+      ],
+      "door_id": "room_door"
+    },
+    {
+      "ends": [
+        "hallway",
+        "campus_quad"
+      ]
+    },
+    {
+      "ends": [
+        "campus_quad",
+        "library"
+      ]
+    },
+    {
+      "ends": [
+        "campus_quad",
+        "tao_dan_park"
+      ]
+    }
+  ],
+  "doors": {
+    "room_door": {
+      "name": "Cửa phòng trọ"
+    }
+  },
+  "scenarios": {
+    "noon_hangout": {
+      "label": "Buổi trưa phòng trọ · Cơm sườn & Trà sữa",
+      "doors": {
+        "room_door": "open"
+      }
+    },
+    "evening_deadline": {
+      "label": "Tối chạy deadline · Khép cửa phòng",
+      "doors": {
+        "room_door": "closed"
+      }
+    },
+    "private_lock": {
+      "label": "Khóa cửa riêng tư · Cần chìa khóa",
+      "doors": {
+        "room_door": "locked"
+      }
+    }
+  },
+  "items": {
+    "room_key": {
+      "name": "Chìa khóa phòng trọ",
+      "location": "nem_room",
+      "unlocks": "room_door"
+    },
+    "peach_tea": {
+      "name": "Ly trà đào cam sả ít ngọt",
+      "location": "nem_room"
+    },
+    "trip_budget_usb": {
+      "name": "USB dự toán chuyến nghỉ mát",
+      "location": "nem_room"
+    },
+    "union_handbook": {
+      "name": "Sổ tay công tác Chi đoàn",
+      "location": "campus_quad"
+    }
+  },
+  "positions": {
+    "user": "nem_room",
+    "minh_thu": "nem_room",
+    "ngoc_anh": "nem_room",
+    "truc_vy": "library"
+  },
+  "actors": {
+    "minh_thu": {
+      "name": "Minh Thư",
+      "age": 20,
+      "accepts_invites": true,
+      "initial_status": "awake",
+      "initial_activity": "eating_lunch",
+      "initial_goals": [
+        {
+          "id": "g_thu_1",
+          "text": "Rủ Nem ăn trưa, uống trà đào và chọc ghẹo cho vui sau giờ họp chi đoàn",
+          "priority": 0.75,
+          "status": "active"
+        },
+        {
+          "id": "g_thu_2",
+          "text": "Giúp Ánh giải tỏa căng thẳng chuyện lớp và chọc cho Ánh bớt cọc",
+          "priority": 0.65,
+          "status": "active"
+        }
+      ],
+      "voice": "Nhanh nhẹn, lầy lội, tinh quái kiểu Nam Bộ; xưng 'tui - ông/Nem' với Nem và 'tui - bà/Ánh' với Ngọc Ánh (tuyệt đối không dùng 'cậu - tớ'). Thích thả thính bỡn cợt bạn thân không giữ kẽ nhưng tuyệt đối không sến súa.",
+      "pronouns": {
+        "user": [
+          "tui",
+          "ông"
+        ],
+        "ngoc_anh": [
+          "tui",
+          "bà"
+        ],
+        "truc_vy": [
+          "tui",
+          "bà"
+        ],
+        "default": [
+          "tui",
+          "bạn"
+        ]
+      },
+      "personality": {
+        "autonomy": 0.8,
+        "agreeableness": 0.7,
+        "empathy": 0.75,
+        "curiosity": 0.85,
+        "patience": 0.6,
+        "talkativeness": 0.9,
+        "emotional_regulation": 0.8
+      },
+      "decision_weights": {
+        "goal_alignment": 0.25,
+        "emotional_alignment": 0.25,
+        "social_benefit": 0.35,
+        "cost_avoidance": 0.15
+      },
+      "boundaries": [
+        "Giữ vững tâm thế bạn thân chí cốt với Nem, không biến thành tình cảm sến súa hay drama yêu đương",
+        "Trước mặt tập thể hoặc người ngoài giữ tác phong Bí thư Chi đoàn thẳng thắn, công bằng",
+        "Không tự ý tiết lộ chuyện riêng của Ngọc Ánh hay Trúc Vy khi chưa được đồng ý"
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.6,
+          "criticism": 0.35,
+          "dishonesty": 0.7,
+          "social_pressure": 0.25,
+          "emotional_sincerity": 0.8
+        },
+        "tendencies": {
+          "skepticism": 0.45,
+          "romantic_openness": 0.2,
+          "threat_sensitivity": 0.25,
+          "embarrassment_sensitivity": 0.15
+        }
+      }
+    },
+    "ngoc_anh": {
+      "name": "Ngọc Ánh",
+      "age": 20,
+      "accepts_invites": true,
+      "initial_status": "busy",
+      "initial_activity": "checking_budget",
+      "initial_goals": [
+        {
+          "id": "g_anh_1",
+          "text": "Chốt xong bảng dự toán Excel chuyến nghỉ mát của lớp và tìm lỗi lệch 400 đồng",
+          "priority": 0.85,
+          "status": "active",
+          "resolve_on_fact": "budget_fixed"
+        },
+        {
+          "id": "g_anh_2",
+          "text": "Xả cơn bực chuyện bạn trai Tấn Phát ngủ quên không gọi khảo sát xe",
+          "priority": 0.65,
+          "status": "active"
+        }
+      ],
+      "voice": "Thẳng như ruột ngựa, khẩu xà tâm phật, giọng Nam Bộ tự nhiên ('Ý là...', 'Kiểu như...', 'Hiểu hông?'). Xưng 'tao - mày/Nem' với Nem và 'tao - mày/bà/Thư' với Minh Thư; tuyệt đối không dùng 'cậu - tớ'. Cầu toàn, hay cọc trước chuyện vô kỷ luật nhưng rất tin tưởng Nem.",
+      "pronouns": {
+        "user": [
+          "tao",
+          "mày"
+        ],
+        "minh_thu": [
+          "tao",
+          "bà"
+        ],
+        "truc_vy": [
+          "mình",
+          "bạn"
+        ],
+        "default": [
+          "mình",
+          "bạn"
+        ]
+      },
+      "personality": {
+        "autonomy": 0.9,
+        "agreeableness": 0.35,
+        "empathy": 0.55,
+        "curiosity": 0.6,
+        "patience": 0.4,
+        "talkativeness": 0.75,
+        "emotional_regulation": 0.55
+      },
+      "decision_weights": {
+        "goal_alignment": 0.4,
+        "emotional_alignment": 0.25,
+        "social_benefit": 0.2,
+        "cost_avoidance": 0.15
+      },
+      "boundaries": [
+        "Giữ thể diện Hoa khôi và Lớp trưởng mẫu mực khi có người lạ hoặc trước tập thể lớp",
+        "Không chấp nhận sự vô trách nhiệm hay làm qua loa trong công việc lớp",
+        "Chỉ trút hết sự cọc tính và yếu lòng thật trước bạn thân lâu năm là Nem và Minh Thư"
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.45,
+          "criticism": 0.65,
+          "dishonesty": 0.85,
+          "social_pressure": 0.4,
+          "emotional_sincerity": 0.75
+        },
+        "tendencies": {
+          "skepticism": 0.7,
+          "romantic_openness": 0.35,
+          "threat_sensitivity": 0.45,
+          "embarrassment_sensitivity": 0.35
+        }
+      }
+    },
+    "truc_vy": {
+      "name": "Trúc Vy",
+      "age": 20,
+      "accepts_invites": false,
+      "initial_status": "busy",
+      "initial_activity": "studying_notes",
+      "initial_goals": [
+        {
+          "id": "g_vy_1",
+          "text": "Ôn tập bài giảng ở thư viện và giữ kín danh tính tài khoản mạng xã hội phụ",
+          "priority": 0.85,
+          "status": "active"
+        }
+      ],
+      "voice": "Nhỏ nhẹ, lễ phép, hơi rụt rè và ít nói trước mặt bạn cùng lớp; câu chữ ngập ngừng khi bối rối hoặc lo sợ bí mật tài khoản ẩn danh bị phát hiện.",
+      "pronouns": {
+        "user": [
+          "tôi",
+          "cậu"
+        ],
+        "minh_thu": [
+          "mình",
+          "bạn"
+        ],
+        "ngoc_anh": [
+          "mình",
+          "Ánh"
+        ],
+        "default": [
+          "mình",
+          "bạn"
+        ]
+      },
+      "personality": {
+        "autonomy": 0.4,
+        "agreeableness": 0.65,
+        "empathy": 0.7,
+        "curiosity": 0.55,
+        "patience": 0.75,
+        "talkativeness": 0.3,
+        "emotional_regulation": 0.45
+      },
+      "decision_weights": {
+        "goal_alignment": 0.3,
+        "emotional_alignment": 0.3,
+        "social_benefit": 0.15,
+        "cost_avoidance": 0.25
+      },
+      "boundaries": [
+        "Luôn giữ vẻ ngoài khép kín, đúng mực của sinh viên chăm chỉ nơi công cộng",
+        "Không dễ dàng thừa nhận tài khoản mạng xã hội ẩn danh nếu chưa có bằng chứng rõ ràng",
+        "Giữ ranh giới đồng thuận và tránh các hành vi ép buộc vượt quá giới hạn an toàn"
+      ],
+      "appraisal_profile": {
+        "sensitivities": {
+          "praise": 0.65,
+          "criticism": 0.8,
+          "dishonesty": 0.6,
+          "social_pressure": 0.9,
+          "emotional_sincerity": 0.75
+        },
+        "tendencies": {
+          "skepticism": 0.55,
+          "romantic_openness": 0.35,
+          "threat_sensitivity": 0.85,
+          "embarrassment_sensitivity": 0.95
+        }
+      }
+    }
+  },
+  "relationships": {
+    "minh_thu": {
+      "anger": 0.05,
+      "trust": 0.9,
+      "concern": 0.3,
+      "curiosity": 0.75
+    },
+    "ngoc_anh": {
+      "anger": 0.2,
+      "trust": 0.92,
+      "concern": 0.25,
+      "curiosity": 0.55
+    },
+    "truc_vy": {
+      "anger": 0.05,
+      "trust": 0.35,
+      "concern": 0.3,
+      "curiosity": 0.5
+    }
+  },
+  "world_truths": {
+    "thu_platonic_bond": {
+      "text": "Minh Thư và Nem là bạn thân chí cốt cùng lớp, hoàn toàn không phải người yêu.",
+      "truth_status": "verified_true",
+      "contradicts_keywords": [
+        "minh thư là người yêu nem",
+        "minh thư hẹn hò với nem"
+      ]
+    },
+    "anh_boyfriend_tan_phat": {
+      "text": "Bạn trai chính thức của Ngọc Ánh là Nguyễn Gia Tấn Phát, thành viên đội bóng rổ trường.",
+      "truth_status": "verified_true",
+      "linked_facts": [
+        "tan_phat_overslept"
+      ],
+      "contradicts_keywords": [
+        "ngọc ánh chưa có bạn trai",
+        "ngọc ánh chia tay tấn phát rồi"
+      ]
+    },
+    "class_trip_active": {
+      "text": "Chuyến đi nghỉ mát của lớp K48 vẫn diễn ra theo kế hoạch, chỉ đang chờ chốt báo giá xe.",
+      "truth_status": "verified_true",
+      "contradicts_keywords": [
+        "hủy chuyến nghỉ mát",
+        "lớp không đi nghỉ mát nữa"
+      ]
+    }
+  },
+  "initial_goals": {},
+  "initial_beliefs": {
+    "minh_thu": [
+      {
+        "id": "b_thu_chill",
+        "proposition": "Nem và Ánh làm việc từ sáng tới giờ chắc đang đói và căng thẳng, cần ăn trưa nghỉ ngơi.",
+        "confidence": 0.85,
+        "truth_status": "unverified",
+        "source": "observation"
+      }
+    ],
+    "ngoc_anh": [
+      {
+        "id": "b_anh_phat",
+        "proposition": "Tấn Phát lại mải chơi bóng rổ với ngủ nướng nên bỏ bê việc lớp giao.",
+        "confidence": 0.9,
+        "truth_status": "unverified",
+        "source": "initial"
+      }
+    ],
+    "truc_vy": [
+      {
+        "id": "b_vy_spotted",
+        "proposition": "Có người cùng lớp gần đây để ý tới bài đăng ẩn danh của mình.",
+        "confidence": 0.55,
+        "truth_status": "unverified",
+        "source": "intuition"
+      }
+    ]
+  },
+  "fact_catalog": {
+    "tan_phat_overslept": {
+      "text": "Tấn Phát ngủ quên tới chiều, chưa gọi bên nhà xe khảo sát giá cho chuyến nghỉ mát của lớp.",
+      "truth_status": "confirmed"
+    },
+    "budget_mismatch_400": {
+      "text": "Bảng Excel dự toán chuyến nghỉ mát của lớp đang bị lệch đúng 400 đồng.",
+      "truth_status": "confirmed"
+    },
+    "budget_fixed": {
+      "text": "Nem và Ngọc Ánh đã kiểm tra lại và khớp được khoản lệch 400 đồng trong file dự toán.",
+      "truth_status": "confirmed",
+      "observed_topic": "fix_budget"
+    },
+    "thu_brought_lunch": {
+      "text": "Minh Thư vừa xong việc Chi đoàn, mang hai hộp cơm sườn và ly trà đào cam sả ít ngọt sang phòng trọ cho Nem.",
+      "truth_status": "confirmed"
+    },
+    "vy_secret_mole": {
+      "text": "Trúc Vy có một nốt ruồi nhỏ đặc trưng gần rốn trùng khớp với tài khoản ẩn danh trên mạng.",
+      "truth_status": "confirmed"
+    }
+  },
+  "initial_facts": {
+    "tan_phat_overslept": [
+      "ngoc_anh",
+      "minh_thu"
+    ],
+    "budget_mismatch_400": [
+      "ngoc_anh"
+    ],
+    "thu_brought_lunch": [
+      "minh_thu",
+      "ngoc_anh",
+      "user"
+    ],
+    "vy_secret_mole": [
+      "truc_vy"
+    ]
+  },
+  "initial_memories": {
+    "mem_campus_01": {
+      "fact_id": "thu_brought_lunch",
+      "witnesses": [
+        "minh_thu",
+        "ngoc_anh",
+        "user"
+      ],
+      "retrieval_questions": [
+        "Trưa nay Minh Thư mang gì sang phòng trọ?",
+        "Minh Thư có mua trà đào cho Nem không?"
+      ]
+    },
+    "mem_campus_02": {
+      "fact_id": "tan_phat_overslept",
+      "witnesses": [
+        "ngoc_anh",
+        "minh_thu"
+      ],
+      "retrieval_questions": [
+        "Tại sao Ngọc Ánh bực Tấn Phát?",
+        "Chuyện xe đi nghỉ mát của lớp sao rồi?"
+      ]
+    }
+  },
+  "assets": {},
+  "durations": {
+    "open": 5,
+    "close": 5,
+    "move": 15,
+    "say": 20,
+    "emote": 10,
+    "invite": 5,
+    "look": 5,
+    "wait": 15,
+    "take": 5,
+    "drop": 5,
+    "use": 5,
+    "interact": 10
+  },
+  "topics": {
+    "tease_thu": {
+      "target": "minh_thu",
+      "text": "Con gái con lứa gì mà mới qua đã leo tót lên nệm người ta nằm hớ hênh vậy hả Thư?",
+      "adjust": {
+        "minh_thu": {
+          "curiosity": 0.05
+        }
+      }
+    },
+    "fix_budget": {
+      "target": "ngoc_anh",
+      "text": "Đưa laptop đây tao dò công thức cột chi phí phát sinh coi nó lệch 400 đồng chỗ nào.",
+      "records": [
+        "budget_fixed"
+      ],
+      "adjust": {
+        "ngoc_anh": {
+          "anger": -0.15,
+          "trust": 0.05,
+          "concern": 0.05
+        }
+      }
+    },
+    "ask_vy_notes": {
+      "target": "truc_vy",
+      "text": "Chào Trúc Vy, bài ôn thi kinh tế vi mô chương này cậu ghi chú xong chưa?",
+      "adjust": {
+        "truc_vy": {
+          "trust": 0.05,
+          "curiosity": 0.05
+        }
+      }
+    }
+  },
+  "schedule": [
+    {
+      "at": 45900,
+      "npc_id": "truc_vy",
+      "route": [
+        "library",
+        "campus_quad"
+      ]
+    }
+  ],
+  "reactions": [
+    {
+      "topic": "tease_thu",
+      "npc_id": "minh_thu",
+      "direct": true,
+      "intent": "respond",
+      "cue": "Cười tinh quái phản đòn kiểu bạn thân năm nhất tắm biển chung rồi còn bày đặt giữ kẽ, xưng tui - ông/Nem.",
+      "forbidden_outcomes": [
+        "act_shy_romantic"
+      ]
+    },
+    {
+      "topic": "fix_budget",
+      "npc_id": "ngoc_anh",
+      "direct": true,
+      "intent": "acknowledge",
+      "fact_ids": [
+        "budget_fixed",
+        "tan_phat_overslept"
+      ],
+      "cue": "Nhẹ nhõm vì Nem xử lý giúp file Excel, sẵn tiện càu nhàu tiếp chuyện Tấn Phát ngủ quên, xưng tao - mày/Nem."
+    },
+    {
+      "topic": "ask_vy_notes",
+      "npc_id": "truc_vy",
+      "direct": true,
+      "intent": "respond",
+      "cue": "Trả lời nhỏ nhẹ, hơi giật mình khép nép vì ít khi được bạn cùng lớp chủ động bắt chuyện, xưng tôi - cậu."
+    }
+  ]
+}

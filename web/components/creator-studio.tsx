@@ -521,9 +521,9 @@ export function CreatorStudioDialog({
       <div className="studio-head">
         <div className="panel-heading">
           <Sparkles size={20} className="section-icon" aria-hidden="true" />
-          <h1 id="studio-title" className="studio-title">
+          <h2 id="studio-title" className="studio-title">
             Creator Studio
-          </h1>
+          </h2>
         </div>
         <button type="button" className="button secondary" onClick={onClose}>
           <X size={15} aria-hidden="true" /> Đóng

@@ -1,10 +1,11 @@
-import type { Generation, Intent, Scenario, Segment } from "./api";
+import type { Generation, Intent, Scenario, Segment, VisibilityScope } from "./api";
 
 export const scenarios: Record<Scenario, string> = {
   golden: "Kịch bản vàng",
   locked: "Cửa bếp bị khóa",
   rainy_evening: "Chiều mưa rơi",
 };
+
 export const intentLabels: Record<Intent, string> = {
   say: "Nói",
   open: "Mở cửa",
@@ -20,6 +21,36 @@ export const intentLabels: Record<Intent, string> = {
   invite: "Mời",
   look: "Quan sát",
 };
+
+export const scopeLabels: Record<VisibilityScope, string> = {
+  player: "Người chơi",
+  author: "Tác giả",
+  debug: "Chẩn đoán",
+};
+
+export const characterStatusLabels: Record<string, { label: string; tone: "green" | "warm" | "neutral" }> = {
+  awake: { label: "Đang rảnh", tone: "green" },
+  busy: { label: "Đang bận", tone: "warm" },
+  sleeping: { label: "Đang ngủ", tone: "neutral" },
+  unknown: { label: "Chưa rõ", tone: "neutral" },
+};
+
+export const timeOfDayLabels: Record<string, string> = {
+  morning: "Buổi sáng",
+  afternoon: "Buổi chiều",
+  evening: "Buổi tối",
+  night: "Ban đêm",
+};
+
+export const messageKindLabels: Record<string, string> = {
+  user: "Bạn",
+  npc: "Lời thoại",
+  action: "Cử chỉ",
+  narration: "Diễn biến",
+  system: "Thông báo",
+  speech: "Lời nói",
+};
+
 export const stages = [
   ["queued", "Đã tiếp nhận"],
   ["cognition", "Hiểu tình huống"],
@@ -27,7 +58,9 @@ export const stages = [
   ["expression", "Tạo phản hồi"],
   ["validation", "Kiểm tra phản hồi"],
 ] as const;
+
 export const stageIndex = (stage: string) => stages.findIndex(([key]) => key === stage);
+
 export function stageCopy(generation: Generation) {
   if (generation.status === "committed") return "Đã ghi nhận";
   if (generation.status === "failed") return "Không hoàn tất";
