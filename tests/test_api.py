@@ -161,6 +161,51 @@ def test_abort_persists_checkpoint_and_retry_forks_after_restart(tmp_path):
         assert switch.status_code == 200 and switch.json()["version"] == 0
 
 
+def test_full_retry_before_plan_survives_restart_and_repeated_failure(tmp_path):
+    class UnavailableModel(MockBackend):
+        async def cognize(self, context):
+            raise TimeoutError
+
+    db = tmp_path / "full-retry.sqlite3"
+    with client(db, UnavailableModel()) as c:
+        session, url = new(c)
+        submitted = c.post(url + "/turns", json={**request_meta(session, "first"), "segments": T1})
+        assert submitted.status_code == 202
+        assert submitted.json()["can_full_retry"] is False
+        failed_id = submitted.json()["id"]
+        failed, fresh = settle(c, url, failed_id)
+        assert (failed["error"], failed["can_retry"], failed["can_full_retry"]) == (
+            "timeout",
+            False,
+            True,
+        )
+        assert "input_segments" not in failed
+        assert not fresh["turn_history"]
+        again = c.post(
+            f"{url}/generations/{failed_id}/retry",
+            json={**request_meta(fresh, "again"), "mode": "full"},
+        )
+        assert again.status_code == 202
+        second_id = again.json()["id"]
+        second, unchanged = settle(c, url, second_id)
+        assert second["can_full_retry"] and not second["can_retry"]
+        assert unchanged["version"] == 0
+
+    with client(db, MockBackend()) as c:
+        fresh = c.get(url).json()
+        assert fresh["last_generation"]["id"] == second_id
+        assert fresh["last_generation"]["can_full_retry"]
+        resumed = c.post(
+            f"{url}/generations/{second_id}/retry",
+            json={**request_meta(fresh, "resume"), "mode": "full"},
+        )
+        assert resumed.status_code == 202
+        done, fork = settle(c, url, resumed.json()["id"])
+        assert done["status"] == "committed" and done["api_calls"] == 2
+        assert fork["branch_id"] != session["branch_id"] and fork["version"] == 1
+        assert len(fork["branches"]) == 2
+
+
 def test_boundary_rejects_external_origin_and_redacts_invalid_input(tmp_path):
     with client(tmp_path / "access.db") as c:
         assert (

@@ -104,6 +104,7 @@ export function Timeline({
   onRetry,
   onEditTurn,
   onCancel,
+  cancelDisabled,
   onSwitchBranch,
 }: {
   session: Session | null;
@@ -117,6 +118,7 @@ export function Timeline({
   onRetry: (genId?: string, mode?: RetryMode, recompileAcc?: boolean) => void;
   onEditTurn: (genId: string, rawText: string, recompileAcc?: boolean) => void;
   onCancel: () => void;
+  cancelDisabled: boolean;
   onSwitchBranch: (branchId: string) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -191,10 +193,15 @@ export function Timeline({
       ? (generation.errorCode && failureLabels[generation.errorCode]) ||
         "Lượt chưa qua kiểm tra hoặc bị gián đoạn."
       : "";
+  const latestRetryMode = generation?.can_retry
+    ? "expression"
+    : generation?.status === "failed" && generation.can_full_retry
+      ? "full"
+      : null;
   const activeStage = generation ? stageIndex(generation.stage) : -1;
-  const activeHistoryId = retryableHistory.some((item) => item.id === historyGenId)
-    ? historyGenId
-    : (retryableHistory[0]?.id ?? "");
+  const activeHistory = retryableHistory.find((item) => item.id === historyGenId) ?? retryableHistory[0];
+  const activeHistoryId = activeHistory?.id ?? "";
+  const activeRetryMode = retryMode === "expression" && !activeHistory?.can_retry ? "full" : retryMode;
   return (
     <section className="panel timeline" aria-labelledby="timeline-title">
       <header className="panel-header">
@@ -340,23 +347,24 @@ export function Timeline({
             <button
               type="button"
               className="button secondary danger-button"
+              disabled={cancelDisabled}
               onClick={onCancel}
             >
               Hủy lượt
             </button>
           </div>
         )}
-        {!tracking && (generation?.can_retry || retryableHistory.length > 0) && (
+        {!tracking && (latestRetryMode || retryableHistory.length > 0) && (
           <div className="retry-row">
-            {generation?.can_retry && (
+            {latestRetryMode && (
               <>
                 <button
                   type="button"
                   className="button secondary"
-                  onClick={() => onRetry(undefined, "expression", recompileAcc)}
+                  onClick={() => onRetry(undefined, latestRetryMode, recompileAcc)}
                   disabled={locked}
                 >
-                  {error ? "Thử lại lượt" : "Viết phản hồi khác"}
+                  {latestRetryMode === "full" ? "Thử lại toàn bộ lượt" : error ? "Thử lại lượt" : "Viết phản hồi khác"}
                 </button>
                 <small>Nếu thành công, phản hồi mới sẽ nằm ở nhánh riêng.</small>
               </>
@@ -414,11 +422,11 @@ export function Timeline({
                 </label>
                 <select
                   id="retry-mode-select"
-                  value={retryMode}
+                  value={activeRetryMode}
                   disabled={locked}
                   onChange={(event) => setRetryMode(event.target.value as RetryMode)}
                 >
-                  <option value="expression">Viết lại (S2)</option>
+                  <option value="expression" disabled={!activeHistory?.can_retry}>Viết lại (S2)</option>
                   <option value="decision">Quyết định (S1)</option>
                   <option value="full">Toàn lượt (S0)</option>
                 </select>
@@ -436,7 +444,7 @@ export function Timeline({
                   type="button"
                   className="button secondary"
                   disabled={locked}
-                  onClick={() => onRetry(activeHistoryId, retryMode, recompileAcc)}
+                  onClick={() => onRetry(activeHistoryId, activeRetryMode, recompileAcc)}
                 >
                   Thử lại lượt đã chọn
                 </button>

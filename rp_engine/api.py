@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import __version__
 from .acc import (
     cognition_acc_hash,
     default_acc_config,
@@ -171,7 +172,7 @@ def create_app(
         finally:
             await app.state.service.close()
 
-    app = FastAPI(title="RP Engine", version="0.6.0", lifespan=lifespan)
+    app = FastAPI(title="RP Engine", version=__version__, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.middleware("http")

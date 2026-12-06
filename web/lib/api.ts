@@ -450,6 +450,7 @@ export type Generation = {
   stage: string;
   api_calls: number;
   can_retry: boolean;
+  can_full_retry: boolean;
   elapsed_ms?: number;
   errorCode?: string;
 };
@@ -682,7 +683,7 @@ const generationErrors = new Set([
 
 export function parseGeneration(value: unknown): Generation {
   if (typeof value !== "object" || !value) throw new ApiError(502, "invalid_response");
-  const { id, status, stage, api_calls, can_retry, elapsed_ms, error } = value as Partial<Generation> & {
+  const { id, status, stage, api_calls, can_retry, can_full_retry, elapsed_ms, error } = value as Partial<Generation> & {
     error?: unknown;
   };
   if (
@@ -703,6 +704,7 @@ export function parseGeneration(value: unknown): Generation {
     stage,
     api_calls,
     can_retry,
+    can_full_retry: can_full_retry === true,
     ...(typeof error === "string" && generationErrors.has(error) ? { errorCode: error } : {}),
     ...(typeof elapsed_ms === "number" && Number.isFinite(elapsed_ms) && elapsed_ms >= 0
       ? { elapsed_ms }

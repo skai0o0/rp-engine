@@ -1,0 +1,733 @@
+{
+  "format": "rp-engine-export-v0.3",
+  "scenario": "golden",
+  "world_id": "house",
+  "state": {
+    "acc": {
+      "enabled": false,
+      "entries": [],
+      "limits": {
+        "cognition_optional_budget_tokens": 1000,
+        "expression_optional_budget_tokens": 800,
+        "max_active_entries_per_request": 20,
+        "max_recursive_depth": 2,
+        "max_scan_events": 20,
+        "max_tokens_per_entry": 400
+      },
+      "mode": "automatic",
+      "profile_version": 1
+    },
+    "acc_runtime": {
+      "counters": {}
+    },
+    "activities": {
+      "alice": "relaxing",
+      "bella": "cooking",
+      "celine": "reading"
+    },
+    "activity_tasks": {
+      "alice": {
+        "accumulated_s": 20,
+        "duration_s": 900,
+        "id": "act_alice_init",
+        "interruptible": true,
+        "label": "relaxing",
+        "paused_reason": "addressed",
+        "priority": 0.5,
+        "progress": 0.0222,
+        "queue": [],
+        "started_at": 68400,
+        "status": "paused"
+      },
+      "bella": {
+        "accumulated_s": 20,
+        "duration_s": 900,
+        "id": "act_bella_init",
+        "interruptible": true,
+        "label": "cooking",
+        "priority": 0.5,
+        "progress": 0.0222,
+        "queue": [],
+        "started_at": 68400,
+        "status": "running"
+      },
+      "celine": {
+        "accumulated_s": 20,
+        "duration_s": 900,
+        "id": "act_celine_init",
+        "interruptible": true,
+        "label": "reading",
+        "priority": 0.5,
+        "progress": 0.0222,
+        "queue": [],
+        "started_at": 68400,
+        "status": "running"
+      }
+    },
+    "actor_status": {
+      "alice": "awake",
+      "bella": "awake",
+      "celine": "awake"
+    },
+    "attention": {
+      "alice": {
+        "alertness": 0.795,
+        "distraction": 0.375,
+        "engagement": 0.681,
+        "primary_focus": "e1.1"
+      },
+      "bella": {
+        "alertness": 0.795,
+        "distraction": 0.375,
+        "engagement": 0.0,
+        "primary_focus": "act_bella_init"
+      },
+      "celine": {
+        "alertness": 0.795,
+        "distraction": 0.375,
+        "engagement": 0.0,
+        "primary_focus": "act_celine_init"
+      }
+    },
+    "beliefs": {
+      "alice": [],
+      "bella": [
+        {
+          "confidence": 0.8,
+          "id": "b_uncaring",
+          "proposition": "Người chơi không coi trọng lời hứa với mình.",
+          "source": "initial",
+          "truth_status": "unverified"
+        }
+      ],
+      "celine": []
+    },
+    "character_development": {
+      "alice": {
+        "habits": {},
+        "identity": {
+          "boundaries": [
+            "Không bịa lý do vắng mặt thay người chơi",
+            "Không ép buộc Bella tha thứ thay mình"
+          ],
+          "name": "Alice",
+          "voice": "Thân thiện, giải thích nhẹ nhàng và không trách móc thay người khác."
+        },
+        "impulses": {
+          "withdraw": 0.15,
+          "engage": 0.298
+        },
+        "next_trait_at": 75600,
+        "observations": {
+          "respond": {
+            "since": 68420,
+            "episodes": 1
+          }
+        },
+        "traits": {
+          "agreeableness": 0.9,
+          "autonomy": 0.5,
+          "curiosity": 0.8,
+          "emotional_regulation": 0.8,
+          "empathy": 0.85,
+          "patience": 0.5,
+          "talkativeness": 0.9
+        }
+      },
+      "bella": {
+        "habits": {},
+        "identity": {
+          "boundaries": [
+            "Không tha thứ vội vàng khi còn tức giận",
+            "Không chấp nhận lời mời ép buộc",
+            "Giữ ranh giới riêng tư cá nhân"
+          ],
+          "name": "Bella",
+          "voice": "Nói thẳng và tiết chế; quan tâm nhưng biết giữ ranh giới của mình."
+        },
+        "impulses": {
+          "withdraw": 0.745,
+          "engage": 0.15
+        },
+        "next_trait_at": 75600,
+        "observations": {},
+        "traits": {
+          "agreeableness": 0.25,
+          "autonomy": 0.95,
+          "curiosity": 0.5,
+          "emotional_regulation": 0.65,
+          "empathy": 0.45,
+          "patience": 0.9,
+          "talkativeness": 0.35
+        }
+      },
+      "celine": {
+        "habits": {},
+        "identity": {
+          "boundaries": [
+            "Không suy diễn sự thật khi chưa nghe trực tiếp",
+            "Hỏi ngắn gọn, lễ phép"
+          ],
+          "name": "Celine",
+          "voice": "Tò mò và lễ phép, hỏi ngắn thay vì đoán mò."
+        },
+        "impulses": {
+          "withdraw": 0.15,
+          "engage": 0.844
+        },
+        "next_trait_at": 75600,
+        "observations": {},
+        "traits": {
+          "agreeableness": 0.5,
+          "autonomy": 0.75,
+          "curiosity": 0.95,
+          "emotional_regulation": 0.5,
+          "empathy": 0.55,
+          "patience": 0.4,
+          "talkativeness": 0.95
+        }
+      }
+    },
+    "claims": {},
+    "clock_seconds": 68420,
+    "discovered_locations": [
+      "living_room"
+    ],
+    "doors": {
+      "kitchen_door": "closed"
+    },
+    "emotions": {
+      "alice": {
+        "affection": 0.1,
+        "anger": 0.0504,
+        "anxiety": 0.1,
+        "boredom": 0.1,
+        "concern": 0.1,
+        "confusion": 0.1,
+        "curiosity": 0.2985,
+        "disappointment": 0.1,
+        "disgust": 0.1,
+        "embarrassment": 0.1,
+        "excitement": 0.1,
+        "fear": 0.1,
+        "frustration": 0.1,
+        "guilt": 0.1,
+        "hope": 0.1,
+        "jealousy": 0.1,
+        "joy": 0.1,
+        "loneliness": 0.1,
+        "relief": 0.1,
+        "sadness": 0.1,
+        "satisfaction": 0.1,
+        "shame": 0.1,
+        "stress": 0.1,
+        "surprise": 0.1
+      },
+      "bella": {
+        "affection": 0.1,
+        "anger": 0.745,
+        "anxiety": 0.1,
+        "boredom": 0.1,
+        "concern": 0.1,
+        "confusion": 0.1,
+        "disappointment": 0.1,
+        "disgust": 0.1,
+        "embarrassment": 0.1,
+        "excitement": 0.1,
+        "fear": 0.1,
+        "frustration": 0.1,
+        "guilt": 0.1,
+        "hope": 0.1,
+        "jealousy": 0.1,
+        "joy": 0.1,
+        "loneliness": 0.1,
+        "relief": 0.1,
+        "sadness": 0.1,
+        "satisfaction": 0.1,
+        "shame": 0.1,
+        "stress": 0.1,
+        "surprise": 0.1
+      },
+      "celine": {
+        "affection": 0.1,
+        "anger": 0.0008,
+        "anxiety": 0.1,
+        "boredom": 0.1,
+        "concern": 0.1,
+        "confusion": 0.1,
+        "curiosity": 0.8442,
+        "disappointment": 0.1,
+        "disgust": 0.1,
+        "embarrassment": 0.1,
+        "excitement": 0.1,
+        "fear": 0.1,
+        "frustration": 0.1,
+        "guilt": 0.1,
+        "hope": 0.1,
+        "jealousy": 0.1,
+        "joy": 0.1,
+        "loneliness": 0.1,
+        "relief": 0.1,
+        "sadness": 0.1,
+        "satisfaction": 0.1,
+        "shame": 0.1,
+        "stress": 0.1,
+        "surprise": 0.1
+      }
+    },
+    "facts": {
+      "birthday_missed": {
+        "source_id": "initial",
+        "text": "Hôm qua người chơi đã hứa dự sinh nhật Bella nhưng không đến.",
+        "truth_status": "confirmed",
+        "witnesses": [
+          "alice",
+          "bella"
+        ]
+      }
+    },
+    "genre": "slice_of_life",
+    "goals": {
+      "alice": [
+        {
+          "id": "g_alice_1",
+          "priority": 0.7,
+          "status": "active",
+          "text": "Giúp hòa giải giữa người chơi và Bella"
+        }
+      ],
+      "bella": [
+        {
+          "id": "g_bella_1",
+          "priority": 0.75,
+          "status": "active",
+          "text": "Nấu xong bữa tối và giữ ranh giới cảm xúc"
+        }
+      ],
+      "celine": [
+        {
+          "id": "g_celine_1",
+          "priority": 0.65,
+          "resolve_on_fact": "birthday_missed",
+          "status": "active",
+          "text": "Tìm hiểu vì sao mọi người căng thẳng"
+        }
+      ]
+    },
+    "inventory": {
+      "user": []
+    },
+    "item_locations": {
+      "kitchen_key": "private_room"
+    },
+    "knowledge": {
+      "alice": {
+        "birthday_missed": {
+          "acquisition": "initial",
+          "source_id": "initial"
+        }
+      },
+      "bella": {
+        "birthday_missed": {
+          "acquisition": "initial",
+          "source_id": "initial"
+        }
+      },
+      "celine": {},
+      "user": {}
+    },
+    "memories": {
+      "mem_082": {
+        "fact_id": "birthday_missed",
+        "retrieval_questions": [
+          "Tại sao Bella giận?",
+          "Hôm qua có chuyện gì ở sinh nhật Bella?",
+          "Người chơi từng hứa gì với Bella?"
+        ],
+        "witnesses": [
+          "alice",
+          "bella"
+        ],
+        "recall_count": 1
+      },
+      "mem_t1_u1": {
+        "content": "Bạn: Bella đang làm gì thế?",
+        "witnesses": [
+          "user",
+          "alice"
+        ],
+        "retrieval_questions": [
+          "Bạn đã nói hoặc làm gì: Bella đang làm gì thế?"
+        ],
+        "memory_type": "dialogue_detail",
+        "turn": 1,
+        "clock": "19:00:20",
+        "location": "living_room",
+        "importance": 0.6,
+        "emotional_intensity": 0.45,
+        "recall_strength": 1.0,
+        "recall_count": 0
+      },
+      "mem_t1_n1": {
+        "content": "Alice: Tớ đang nghe đây.",
+        "witnesses": [
+          "alice",
+          "user"
+        ],
+        "retrieval_questions": [
+          "Alice đã nói hoặc làm gì: Tớ đang nghe đây."
+        ],
+        "memory_type": "dialogue_detail",
+        "turn": 1,
+        "clock": "19:00:20",
+        "location": "living_room",
+        "importance": 0.55,
+        "emotional_intensity": 0.35,
+        "recall_strength": 1.0,
+        "recall_count": 0
+      }
+    },
+    "memory_summaries": [],
+    "mood": {
+      "alice": {
+        "pleasure": 0.0088,
+        "arousal": 0.1375,
+        "dominance": -0.24
+      },
+      "bella": {
+        "pleasure": -0.1137,
+        "arousal": 0.3124,
+        "dominance": 0.1797
+      },
+      "celine": {
+        "pleasure": 0.0175,
+        "arousal": 0.125,
+        "dominance": -0.27
+      }
+    },
+    "narrative": {
+      "opened": {},
+      "recent_actions": [
+        "living_room:say"
+      ],
+      "signals": {
+        "conflict": 0,
+        "novelty": 1.0,
+        "pacing": 20,
+        "repetition": 0.0,
+        "tension": 0.75,
+        "unresolved": 0
+      }
+    },
+    "needs": {
+      "alice": {
+        "achievement_need": 0.15,
+        "affection_need": 0.15,
+        "attention_need": 0.15,
+        "autonomy_need": 0.15,
+        "comfort_need": 0.15,
+        "curiosity_need": 0.15,
+        "entertainment_need": 0.1502,
+        "fatigue": 0.1503,
+        "hunger": 0.1504,
+        "hygiene_need": 0.15,
+        "privacy_need": 0.15,
+        "safety_need": 0.15,
+        "sleep_need": 0.1503,
+        "social_need": 0.1502,
+        "thirst": 0.1507
+      },
+      "bella": {
+        "achievement_need": 0.15,
+        "affection_need": 0.15,
+        "attention_need": 0.15,
+        "autonomy_need": 0.15,
+        "comfort_need": 0.15,
+        "curiosity_need": 0.15,
+        "entertainment_need": 0.1502,
+        "fatigue": 0.1503,
+        "hunger": 0.1504,
+        "hygiene_need": 0.15,
+        "privacy_need": 0.15,
+        "safety_need": 0.15,
+        "sleep_need": 0.1503,
+        "social_need": 0.1502,
+        "thirst": 0.1507
+      },
+      "celine": {
+        "achievement_need": 0.15,
+        "affection_need": 0.15,
+        "attention_need": 0.15,
+        "autonomy_need": 0.15,
+        "comfort_need": 0.15,
+        "curiosity_need": 0.15,
+        "entertainment_need": 0.1502,
+        "fatigue": 0.1503,
+        "hunger": 0.1504,
+        "hygiene_need": 0.15,
+        "privacy_need": 0.15,
+        "safety_need": 0.15,
+        "sleep_need": 0.1503,
+        "social_need": 0.1502,
+        "thirst": 0.1507
+      }
+    },
+    "open_questions": {
+      "alice": {},
+      "bella": {},
+      "celine": {}
+    },
+    "plot_threads": [],
+    "plugins": {
+      "enabled": false,
+      "modules": {
+        "achievements": false,
+        "crafting": false,
+        "economy": false,
+        "factions": false,
+        "progression": false,
+        "quests": false,
+        "skills": false
+      }
+    },
+    "positions": {
+      "alice": "living_room",
+      "bella": "kitchen",
+      "celine": "private_room",
+      "user": "living_room"
+    },
+    "recent_log": [
+      {
+        "turn": 1,
+        "speaker_id": "user",
+        "speaker": "Bạn",
+        "kind": "user",
+        "text": "Bella đang làm gì thế?",
+        "witnesses": [
+          "user",
+          "alice"
+        ]
+      },
+      {
+        "turn": 1,
+        "speaker_id": "alice",
+        "speaker": "Alice",
+        "kind": "npc",
+        "text": "Tớ đang nghe đây.",
+        "witnesses": [
+          "alice",
+          "user"
+        ]
+      }
+    ],
+    "relationship_graph": {
+      "alice->bella": {
+        "admiration": 0.25,
+        "affinity": 0.45,
+        "attachment": 0.25,
+        "comfort": 0.72,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.9
+      },
+      "alice->celine": {
+        "admiration": 0.25,
+        "affinity": 0.45,
+        "attachment": 0.25,
+        "comfort": 0.64,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.8
+      },
+      "alice->user": {
+        "admiration": 0.25,
+        "affinity": 0.25,
+        "attachment": 0.25,
+        "comfort": 0.68,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.85
+      },
+      "bella->alice": {
+        "admiration": 0.25,
+        "affinity": 0.45,
+        "attachment": 0.25,
+        "comfort": 0.68,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.85
+      },
+      "bella->celine": {
+        "admiration": 0.25,
+        "affinity": 0.45,
+        "attachment": 0.25,
+        "comfort": 0.6,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.75
+      },
+      "bella->user": {
+        "admiration": 0.25,
+        "affinity": -0.15,
+        "attachment": 0.25,
+        "comfort": 0.32,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.4
+      },
+      "celine->alice": {
+        "admiration": 0.25,
+        "affinity": 0.45,
+        "attachment": 0.25,
+        "comfort": 0.64,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.8
+      },
+      "celine->bella": {
+        "admiration": 0.25,
+        "affinity": 0.45,
+        "attachment": 0.25,
+        "comfort": 0.68,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.85
+      },
+      "celine->user": {
+        "admiration": 0.25,
+        "affinity": 0.25,
+        "attachment": 0.25,
+        "comfort": 0.64,
+        "dependency": 0.0,
+        "familiarity": 0.6,
+        "fear": 0.0,
+        "interaction_count": 0,
+        "intimacy": 0.2,
+        "perceived_status_gap": 0.0,
+        "resentment": 0.0,
+        "respect": 0.55,
+        "rivalry": 0.0,
+        "romantic_interest": 0.0,
+        "suspicion": 0.0,
+        "tension": 0.0,
+        "trust": 0.8
+      }
+    },
+    "relationships": {
+      "alice": {
+        "anger": 0.05,
+        "curiosity": 0.3,
+        "trust": 0.85
+      },
+      "bella": {
+        "anger": 0.75,
+        "belief_uncaring": 0.8,
+        "concern": 0.1,
+        "trust": 0.4
+      },
+      "celine": {
+        "anger": 0.0,
+        "curiosity": 0.85,
+        "trust": 0.8
+      }
+    },
+    "scenario": "golden",
+    "speaker_cooldowns": {},
+    "turn": 1,
+    "world_id": "house"
+  },
+  "messages": [
+    {
+      "speaker_id": "user",
+      "speaker": "Bạn",
+      "text": "Bella đang làm gì thế?",
+      "kind": "user"
+    },
+    {
+      "speaker_id": "alice",
+      "speaker": "Alice",
+      "text": "Tớ đang nghe đây.",
+      "kind": "npc"
+    }
+  ]
+}

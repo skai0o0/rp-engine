@@ -37,6 +37,9 @@ npx playwright install chromium
 npm run test:e2e
 # Nếu chạy Next.js trên cổng khác:
 RP_WEB_TEST_URL=http://127.0.0.1:3071 npm run test:e2e
+npm run test:recovery
 ```
+
+`test:recovery` tự build Workbench, chạy server loopback ở cổng 38108 và backend mô phỏng ở cổng 38107 với SQLite tạm. Bốn ca kiểm tra timeout Cognition, hủy ở Expression, kết nối lại sau khi ngắt SSE và polling, và đầu ra Expression không hợp lệ. Lệnh ưu tiên Python trong `.venv` của dự án, sau đó dùng `python` trên PATH.
 
 Proxy cùng nguồn chỉ chuyển tiếp các endpoint cần thiết. SSE chỉ dùng để cập nhật trạng thái xử lý; nhật ký, cảnh và nhánh luôn lấy từ bản đọc phiên đã ghi nhận. Khi SSE ngắt, Workbench đọc trạng thái định kỳ. Nếu không biết yêu cầu ghi đã tới backend hay chưa, **Gửi lại yêu cầu** dùng lại cùng mã yêu cầu trong tab hiện tại.

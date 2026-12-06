@@ -751,16 +751,11 @@ export function Workbench() {
       setTrackError(false);
     });
   }
-  async function cancelCurrentGeneration() {
+  function cancelCurrentGeneration() {
     if (!session || !generation || generation.status !== "running") return;
-    try {
-      const stopped = await api.cancelGeneration(session.id, generation.id);
-      setPolling(false);
-      setGeneration(stopped);
-      setWatch({ sid: session.id, start: stopped });
-    } catch (error) {
-      setProblem(errorCopy(error));
-    }
+    run("Đang hủy lượt…", async () => {
+      await api.cancelGeneration(session.id, generation.id);
+    });
   }
   function confirmAction() {
     dialog.current?.close();
@@ -1000,6 +995,7 @@ export function Workbench() {
               onRetry={retry}
               onEditTurn={editTurn}
               onCancel={cancelCurrentGeneration}
+              cancelDisabled={Boolean(busy)}
               onSwitchBranch={requestSwitch}
             />
             {session && presentation && (

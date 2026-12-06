@@ -184,14 +184,15 @@ def _has_retryable_plan(plan: object) -> bool:
 def public_generation(gen: dict | None) -> dict | None:
     if gen is None:
         return None
+    terminal = gen["status"] in {"committed", "failed"}
     return {
         "id": gen["id"],
         "status": gen["status"],
         "stage": gen["stage"],
         "api_calls": gen["api_calls"],
         "error": gen.get("error"),
-        "can_retry": _has_retryable_plan(gen.get("plan"))
-        and gen["status"] in {"committed", "failed"},
+        "can_retry": terminal and _has_retryable_plan(gen.get("plan")),
+        "can_full_retry": terminal and gen.get("input_segments") is not None,
         "elapsed_ms": (gen.get("metrics") or {}).get("elapsed_ms"),
         "metrics": gen.get("metrics") or {},
     }

@@ -1,4 +1,6 @@
-# RP Engine V0.6
+# RP Engine V0.8
+
+V0.8 khôi phục lượt từ đầu nếu timeout xảy ra trước khi lập kế hoạch thoại. Khi đã lưu kế hoạch, người chơi có thể thử lại riêng bước viết thoại. [Kiểm thử phục hồi và nâng cấp save](docs/14-V08-RECOVERY.md)
 
 [Báo cáo nghiệm thu mốc v0.7](docs/13-V07-ACCEPTANCE.md) ghi kết quả pilot live trên hai world, kiểm thử cảnh nhiều nhân vật và các tiêu chí còn chờ đối soát.
 

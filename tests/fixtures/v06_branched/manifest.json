@@ -1,0 +1,29 @@
+{
+  "engine_version": "0.6.0",
+  "source_commit": "5f869336d8264d0f9fd2d72b3f7d19f07e955165",
+  "mode": "mock",
+  "session_id": "b61ee04f07fc4621b0fc0c99d0ebf05c",
+  "world": "house",
+  "scenario": "golden",
+  "active_branch_id": "f773e000bed241f2a5f4995a68d8b5fd",
+  "branches": [
+    {
+      "id": "0f4237999c734eb9b39b41f204e09976",
+      "label": "Main",
+      "version": 2,
+      "parent_branch_id": null,
+      "parent_version": null
+    },
+    {
+      "id": "f773e000bed241f2a5f4995a68d8b5fd",
+      "label": "Retry 1",
+      "version": 1,
+      "parent_branch_id": "0f4237999c734eb9b39b41f204e09976",
+      "parent_version": 0
+    }
+  ],
+  "sqlite_integrity_check": "ok",
+  "sqlite_file": "branched-save-v0.6.sqlite3",
+  "sqlite_sha256": "acdfe3739a549f6f4c3dcc649625ace292b515361ae2a0195d040f6a4d606b11",
+  "author_export_format": "rp-engine-export-v0.3"
+}
