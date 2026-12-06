@@ -158,7 +158,11 @@ test("multi-world cafe_rain inventory unlock, saved sessions manager, and full r
   await page.goto("/");
   await expect(page.getByText("Mô phỏng", { exact: true })).toBeVisible();
   await page.getByLabel("Kịch bản", { exact: true }).selectOption("rainy_evening");
+  const rainSession = page.waitForResponse((response) =>
+    response.url().endsWith("/api/v1/sessions") && response.request().method() === "POST"
+  );
   await page.getByRole("button", { name: "Mở phiên", exact: true }).click();
+  const { id: rainSessionId } = await (await rainSession).json();
   await expect(scene(page).getByRole("heading", { name: "Quầy pha chế" })).toBeVisible();
   await expect(scene(page).getByText("Chìa khóa kho", { exact: true })).toBeVisible();
 
@@ -184,7 +188,7 @@ test("multi-world cafe_rain inventory unlock, saved sessions manager, and full r
   await page.getByRole("dialog").getByRole("button", { name: "Mở phiên mới" }).click();
   await expect(scene(page).getByRole("heading", { name: "Phòng khách" })).toBeVisible();
 
-  await page.getByLabel("Chọn phiên đã lưu").selectOption({ index: 1 });
+  await page.getByLabel("Chọn phiên đã lưu").selectOption(rainSessionId);
   await page.getByRole("button", { name: "Mở phiên đã lưu" }).click();
   await expect(scene(page).getByRole("heading", { name: "Quầy pha chế" })).toBeVisible();
 });
@@ -286,15 +290,18 @@ test("interactive location map respects locked doors and 3-tier visibility hides
   await expect(page.getByRole("region", { name: "Quan hệ & Nhật ký" }).getByText(/tin 0\.40/)).toBeVisible();
 });
 
-test("creator studio model profile viewer, create/play/delete custom world, and responsive layout", async ({ page }) => {
+test("creator studio model settings, create/play/delete custom world, and responsive layout", async ({ page, request }) => {
   await open(page, "golden");
   await page.getByRole("button", { name: "Creator Studio" }).click();
   const studio = page.locator("dialog.studio-dialog");
   await expect(studio).toBeVisible();
 
   await studio.getByRole("tab", { name: "Cấu hình Model" }).click();
-  await expect(studio.getByText("z-ai/glm-5.3-flash", { exact: true }).first()).toBeVisible();
-  await expect(studio.getByText("gemma-4-31b-it", { exact: true }).first()).toBeVisible();
+  const response = await request.get("/api/v1/models/profiles");
+  expect(response.ok()).toBe(true);
+  const profiles = await response.json();
+  await expect(studio.getByLabel("Model Cognition")).toHaveValue(profiles.cognition.active_model);
+  await expect(studio.getByLabel("Model Expression")).toHaveValue(profiles.expression.active_model);
 
   await studio.getByRole("tab", { name: "Tạo thế giới" }).click();
   await studio.getByLabel("Mã thế giới (ID)").fill("tea_e2e_world");
@@ -317,6 +324,63 @@ test("creator studio model profile viewer, create/play/delete custom world, and 
   for (const width of [320, 375, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 812 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});
+
+test("creator studio saves both model profiles for the next generation and restores them on reload", async ({ page, request }) => {
+  const path = "/api/v1/models/profiles";
+  const initial = await request.get(path);
+  expect(initial.ok()).toBe(true);
+  const profiles = await initial.json();
+  const original = {
+    cognition_model: profiles.cognition.active_model,
+    expression_model: profiles.expression.active_model,
+  };
+  const chosen = {
+    cognition_model: (profiles.cognition.models as string[]).find((model) => model !== original.cognition_model)!,
+    expression_model: (profiles.expression.models as string[]).find((model) => model !== original.expression_model)!,
+  };
+  const studio = page.locator("dialog.studio-dialog");
+  async function openModels() {
+    await page.getByRole("button", { name: "Creator Studio" }).click();
+    await studio.getByRole("tab", { name: "Cấu hình Model" }).click();
+  }
+
+  try {
+    await open(page, "golden");
+    await openModels();
+    await studio.getByLabel("Model Cognition").selectOption(chosen.cognition_model);
+    await studio.getByLabel("Model Expression").selectOption(chosen.expression_model);
+    const savedResponse = page.waitForResponse((response) =>
+      response.url().endsWith(path) && response.request().method() === "POST"
+    );
+    await studio.getByRole("button", { name: "Lưu cấu hình model" }).click();
+    const saved = await savedResponse;
+    expect(saved.ok()).toBe(true);
+    expect(saved.request().postDataJSON()).toEqual(chosen);
+    await expect(studio.getByRole("status")).toHaveText("Đã lưu cấu hình model.");
+
+    const invalid = await request.post(path, { data: { ...chosen, expression_model: "fake-model-canary" } });
+    expect(invalid.status()).toBe(422);
+    expect(await invalid.json()).toEqual({ detail: { code: "invalid_model_profile" } });
+    expect((await request.get(`${path}?scope=player`)).status()).toBe(403);
+    expect((await request.post(`${path}?scope=player`, { data: original })).status()).toBe(403);
+    expect((await request.post(path, { headers: { origin: "https://outside.example" }, data: original })).status()).toBe(403);
+
+    await page.reload();
+    await openModels();
+    await expect(studio.getByLabel("Model Cognition")).toHaveValue(chosen.cognition_model);
+    await expect(studio.getByLabel("Model Expression")).toHaveValue(chosen.expression_model);
+    await studio.getByRole("button", { name: "Đóng" }).click();
+    await sample(page, 0);
+    await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();
+    await expect(status(page)).toContainText("Lượt đã ghi nhận");
+    const inspector = page.getByRole("region", { name: "Live Inspector" });
+    await inspector.getByRole("tab", { name: "Quyết định" }).click();
+    await expect(inspector.getByText(chosen.cognition_model, { exact: true })).toBeVisible();
+    await expect(inspector.getByText(chosen.expression_model, { exact: true })).toBeVisible();
+  } finally {
+    expect((await request.post(path, { data: original })).ok()).toBe(true);
   }
 });
 

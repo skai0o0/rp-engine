@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import re
+from collections.abc import Callable
 from copy import deepcopy
 from time import monotonic
 from typing import Protocol
@@ -61,9 +62,17 @@ class Backend(Protocol):
 class MockBackend:
     """Two deterministic stages; never sends network requests."""
 
+    model_ids: tuple[str, str] | None = None
+
+    def __init__(self, model_ids: tuple[str, str] | None = None):
+        self.model_ids = model_ids
+
     async def cognize(self, context: dict) -> Result:
         await asyncio.sleep(0.04)
-        return Result(mock_proposal(context), {"provider": "mock", "model_id": "mock-cognition"})
+        metrics = {"provider": "mock", "model_id": "mock-cognition"}
+        if self.model_ids is not None:
+            metrics.update(model=self.model_ids[0], mode="mock")
+        return Result(mock_proposal(context), metrics)
 
     async def express(self, context: dict) -> Result:
         await asyncio.sleep(0.06)
@@ -93,7 +102,10 @@ class MockBackend:
                     "text": text,
                 }
             )
-        return Result({"messages": messages}, {"provider": "mock", "model_id": "mock-gemma"})
+        metrics = {"provider": "mock", "model_id": "mock-gemma"}
+        if self.model_ids is not None:
+            metrics.update(model=self.model_ids[1], mode="mock")
+        return Result({"messages": messages}, metrics)
 
 
 class TurnError(Exception):
@@ -529,9 +541,17 @@ def render_batch(
 
 
 class TurnService:
-    def __init__(self, store: Store, backend: Backend, deadline: float = 65.0):
+    def __init__(
+        self,
+        store: Store,
+        backend: Backend,
+        deadline: float = 65.0,
+        *,
+        backend_for_turn: Callable[[], Backend] | None = None,
+    ):
         self.store = store
         self.backend = backend
+        self.backend_for_turn = backend_for_turn
         self.deadline = deadline
         self.tasks: dict[asyncio.Task, tuple[str, str]] = {}
         self._cancelled_gens: set[str] = set()
@@ -608,6 +628,8 @@ class TurnService:
                 ensure_ascii=False,
             ).encode()
         ).hexdigest()
+        # Hold one adapter across both stages, even if settings change mid-generation.
+        backend = self.backend_for_turn() if self.backend_for_turn is not None else self.backend
         gen, created = self.store.claim(
             session_id,
             req.client_request_id,
@@ -625,6 +647,7 @@ class TurnService:
                 self._private_thoughts[gen["id"]] = ephemeral_thoughts
             task = asyncio.create_task(
                 self._run(
+                    backend,
                     session_id,
                     gen["id"],
                     segments,
@@ -670,6 +693,7 @@ class TurnService:
 
     async def _run(
         self,
+        backend: Backend,
         session_id: str,
         gen_id: str,
         segments: list[dict],
@@ -709,25 +733,39 @@ class TurnService:
                         effective_segments = saved.get("input_segments")
                         if not effective_segments:
                             raise TurnError("retry_unavailable")
-                    base = self.store.base_state(session_id, gen_id)["state"]
+                    snapshot = self.store.base_checkpoint(session_id, gen_id)
+                    base = snapshot["state"]
+                    retrieval = metrics["memory_retrieval"] = []
+                    memory_ranker = self.store.memory_index.for_snapshot(
+                        snapshot["branch_id"],
+                        snapshot["version"],
+                        base,
+                        world_for_state(base),
+                        trace=retrieval,
+                    )
                     if retry_of is not None and recompile_acc and active_acc is not None:
                         base["acc"] = deepcopy(active_acc)
                     projected, cognitive_context = project_turn(
-                        base, effective_segments, branch_id=active_branch_id
+                        base,
+                        effective_segments,
+                        branch_id=active_branch_id,
+                        memory_ranker=memory_ranker,
                     )
                     if cognitive_context["actors"]:
                         budgeted_cog, cog_budget = apply_cognition_budget(cognitive_context)
                         budget_metrics.update(cog_budget)
                         calls += 1
                         report("cognition")
-                        reply = await self.backend.cognize(budgeted_cog)
+                        reply = await backend.cognize(budgeted_cog)
                         metrics["cognition"] = _metrics(reply.metrics)
                         report("decision")
                         proposal = CognitiveProposal.model_validate(reply.payload).model_dump()
                     else:
                         report("decision")
                         proposal = {"candidates": []}
-                    new_state, expression = plan_turn(projected, cognitive_context, proposal)
+                    new_state, expression = plan_turn(
+                        projected, cognitive_context, proposal, memory_ranker=memory_ranker
+                    )
                     plan = {
                         "state": new_state,
                         "expression": expression,
@@ -741,7 +779,16 @@ class TurnService:
                     effective_segments = saved.get("input_segments")
                     if not old_plan or not effective_segments or "proposal" not in old_plan:
                         raise TurnError("retry_unavailable")
-                    base = self.store.base_state(session_id, gen_id)["state"]
+                    snapshot = self.store.base_checkpoint(session_id, gen_id)
+                    base = snapshot["state"]
+                    retrieval = metrics["memory_retrieval"] = []
+                    memory_ranker = self.store.memory_index.for_snapshot(
+                        snapshot["branch_id"],
+                        snapshot["version"],
+                        base,
+                        world_for_state(base),
+                        trace=retrieval,
+                    )
                     old_hash = old_plan.get("acc_cognition_hash", "")
                     if recompile_acc:
                         current_acc = active_acc or default_acc_config()
@@ -754,7 +801,10 @@ class TurnService:
                     ):
                         base["acc"] = deepcopy(old_plan["state"]["acc"])
                     projected, cognitive_context = project_turn(
-                        base, effective_segments, branch_id=active_branch_id
+                        base,
+                        effective_segments,
+                        branch_id=active_branch_id,
+                        memory_ranker=memory_ranker,
                     )
                     report("decision")
                     excludes = list(exclude_action_ids or [])
@@ -775,6 +825,7 @@ class TurnService:
                         exclude_action_ids=excludes,
                         decision_seed=eff_seed,
                         decision_temperature=decision_temperature,
+                        memory_ranker=memory_ranker,
                     )
                     if expression.get("decision_meta"):
                         metrics["decision"] = expression["decision_meta"]
@@ -892,7 +943,7 @@ class TurnService:
                     )
                     calls += 1
                     report("expression")
-                    reply = await self.backend.express(writer_context)
+                    reply = await backend.express(writer_context)
                     metrics["expression"] = _metrics(reply.metrics)
                     report("validation")
                     written = ExpressionOutput.model_validate(reply.payload)

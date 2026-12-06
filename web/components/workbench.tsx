@@ -18,7 +18,6 @@ import {
   type InspectorData,
   type KnowledgeStatus,
   type Mode,
-  type ModelProfiles,
   type PresentationMode,
   type PresentationView,
   type RetryMode,
@@ -96,7 +95,6 @@ export function Workbench() {
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   const [presentation, setPresentation] = useState<PresentationView | null>(null);
-  const [modelProfiles, setModelProfiles] = useState<ModelProfiles | null>(null);
   const [assets, setAssets] = useState<AssetRecord[]>([]);
   const [communityWorlds, setCommunityWorlds] = useState<CommunityWorldPackage[]>([]);
   const [sessionsList, setSessionsList] = useState<SessionSummary[]>([]);
@@ -184,12 +182,6 @@ export function Workbench() {
       .accPresets(controller.signal)
       .then((res) => {
         if (!controller.signal.aborted && res.presets.length) setAccPresets(res.presets);
-      })
-      .catch(() => {});
-    void api
-      .modelProfiles(controller.signal)
-      .then((profiles) => {
-        if (!controller.signal.aborted) setModelProfiles(profiles);
       })
       .catch(() => {});
     void refreshSessionsList(controller.signal);
@@ -861,7 +853,6 @@ export function Workbench() {
               onClick={() => {
                 setStudioOpen(true);
                 void Promise.allSettled([
-                  api.modelProfiles().then(setModelProfiles),
                   api.assets().then((r) => setAssets(r.assets)),
                   api.communityWorlds().then((r) => setCommunityWorlds(r.packages)),
                 ]);
@@ -1064,7 +1055,6 @@ export function Workbench() {
         onClose={() => setStudioOpen(false)}
         worlds={worlds}
         activeWorldId={session?.world_id ?? presentation?.world_id ?? "house"}
-        modelProfiles={modelProfiles}
         assets={assets}
         onCreateAsset={createCustomAsset}
         onDeleteAsset={removeCustomAsset}

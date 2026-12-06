@@ -1,13 +1,13 @@
 # RP Engine V0.6
 
-Vertical slice nhập vai tiếng Việt, local-first hoàn chỉnh (Level 1–9): Dual Presentation (`Adventure Mode` `#10151E` ↔ `Story Reading Mode` `#211814`), 3-tier Visibility Resolver (`Player` / `Author` / `Debug`), Bản đồ vị trí tương tác, Đồ thị quan hệ & Nhật ký mục tiêu/ký ức, Creator Studio (`World/Character Editor` + `char-v2`/`world-v2` Importer + Model Profiles Viewer), Level 8 ACC, Level 7 Cognitive Knowledge (`120` bản ghi `vi-VN`), Hybrid RAG và Living World DES. [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md) · [Lộ trình](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md).
+Vertical slice nhập vai tiếng Việt chạy cục bộ. Bản hiện tại gồm giao diện Adventure và Story, phân quyền Player/Author/Debug, bản đồ và nhật ký, Creator Studio, ACC, Cognitive Knowledge, Hybrid RAG và Living World DES. Trạng thái từng hạng mục server và client được ghi trong ma trận đối chiếu. [Ma trận nghiệm thu V1](docs/12-INDEPENDENT-ACCEPTANCE-MATRIX.md) · [Lộ trình](docs/05-TESTING-BENCHMARKS-AND-ROADMAP.md) · [Kế hoạch nền V0.1](docs/11-V01-IMPLEMENTATION.md).
 
 ## Tính năng qua các phiên bản
 
 ### V0.6 (Level 9: Client Presentation & Creator Studio)
 - **Dual Presentation (`Adventure` ↔ `Story`) & 3-tier Visibility (`presentation.py`):** chuyển mượt giữa bảng điều khiển thám hiểm `#10151E` và chế độ đọc tiểu thuyết `#211814` với `0` API call; backend lọc chặt dữ liệu ở `player` / `author` / `debug` (`GET /api/v1/sessions/{id}/presentation?scope=...`).
 - **Tương tác thế giới & Hành động gợi ý (`world-views.tsx`):** Bản đồ SVG nối phòng bấm di chuyển qua engine (không teleport), Đồ thị quan hệ, Quest Checklist, Memory Album và gợi ý hành động `0` LLM call, cùng tùy chọn TTS trình duyệt & Portrait fallback.
-- **Creator Studio (`creator-studio.tsx`, `worlds.py`):** tạo, xuất/xóa thế giới riêng vào thư mục cục bộ (`POST/DELETE /api/v1/worlds`, `RP_CUSTOM_WORLDS_DIR`), nhập `char-v2`/`world-v2` JSON, đổi tên phiên (`POST /sessions/{id}/rename`), và xem Model Profiles (`GET /api/v1/models/profiles`, không lộ API key).
+- **Creator Studio (`creator-studio.tsx`, `worlds.py`):** tạo, xuất/xóa thế giới riêng vào thư mục cục bộ (`POST/DELETE /api/v1/worlds`, `RP_CUSTOM_WORLDS_DIR`), nhập `char-v2`/`world-v2` JSON, đổi tên phiên (`POST /sessions/{id}/rename`) và chọn model Cognition, Expression.
 
 ### V0.5 (Level 8: Advanced Context Control — ACC)
 - **Unified Injection Registry & Presets (`acc.py`, `data/acc/presets.json`):** hợp nhất Lorebook, Author's Note, Style, Example Dialogue theo 3 mức (`automatic` mặc định tắt, `advanced`, `expert`), kiểm tra an toàn chống code execution/ReDoS và phân tách trust boundary `untrusted_data` (`allow_core_prompt_override: false`).
@@ -22,9 +22,9 @@ Vertical slice nhập vai tiếng Việt, local-first hoàn chỉnh (Level 1–9
 ### V0.3 (V0.3a + V0.3b)
 - **Đa thế giới & Character Packs (`worlds.py`):** tích hợp sẵn `Ngôi nhà chung` (`house.json`) và `Quán cà phê chiều mưa` (`worlds/cafe_rain.json`), hỗ trợ nạp thêm gói JSON từ `RP_WORLDS_DIR` và API `GET /api/v1/worlds`.
 - **Vật phẩm, âm lượng & NPC Agency:** hỗ trợ `take`/`drop`/`use` (nhặt chìa khóa mở cửa khóa), `interact` (`resolve_physical_agency` để NPC từ chối tiếp xúc ép buộc), và nhận thức `whisper` / `normal` / `shout` + trạng thái `awake` / `busy` / `sleeping`.
-- **Hybrid Memory RAG (`FTS5 + Semantic/RRF`) & Nén ký ức dài hạn:** truy xuất đồng thời FTS5 BM25 + vector ngữ nghĩa 256 chiều (hoặc opt-in Google Embedding `RP_EMBEDDING_MODE=google`) gộp RRF với tiền lọc Knowledge ACL, kèm `Context Budget Manager (L0–L4)` và `compress_old_memories` cho phiên >100 lượt.
+- **Hybrid Memory RAG & nén ký ức dài hạn:** FTS5 BM25 và sqlite-vec lưu trong SQLite theo nhánh và NPC, gộp kết quả bằng RRF. ACL xác định corpus của từng NPC trước khi xếp hạng. Mặc định dùng E5-small ONNX INT8 384 chiều từ cache, với fallback hash cục bộ 256 chiều. `Context Budget Manager (L0–L4)` và `compress_old_memories` quản lý bộ nhớ dài hạn.
 - **Living World DES & Chuỗi niềm tin (`Provenance`):** sự kiện nền và mục tiêu NPC tiến triển theo `World Clock` với 0 LLM call; niềm tin lưu `source_chain` và kiểm chứng mâu thuẫn với `world_truths`.
-- **Quản lý phiên, 3 chế độ Retry & Benchmark:** `GET/DELETE /api/v1/sessions`, `export`/`import`, thử lại theo chế độ `expression` (S2), `decision` (S1) hoặc `full` (S0), cùng trọn bộ `15/15 Simulation Test Suite` và `scripts/benchmark.py` (7 chỉ số).
+- **Quản lý phiên, 3 chế độ Retry & Benchmark:** `GET/DELETE /api/v1/sessions`, `export`/`import`, thử lại theo chế độ `expression` (S2), `decision` (S1) hoặc `full` (S0), cùng các ca kiểm thử mô phỏng và báo cáo benchmark offline.
 
 ### V0.2
 - **Nhập tự do (`ADR-006`):** tách `*hành động*`, `"lời nói"`, cử chỉ (`emote`), đóng/mở/đẩy cửa tự nhiên theo thứ tự và lọc bỏ `(...)` cục bộ trước cả 2 LLM.
@@ -50,6 +50,14 @@ npm run dev
 
 Mở [Workbench](http://127.0.0.1:3000). SQLite nằm ở `.runtime/rp.sqlite3` mặc định. UI dùng backend `127.0.0.1:8000`; nếu port bận, có thể chọn `--port 8071` cho Uvicorn và khởi chạy UI bằng `RP_BACKEND_URL=http://127.0.0.1:8071 npm run dev -- --port 3071`. **Chạy đúng một backend worker, bind loopback; phiên bản này không phải dịch vụ Internet hay multi-user.**
 
+## Chọn model trong Creator Studio
+
+Mở **Creator Studio → Cấu hình Model**, chọn model **Cognition** và **Expression**, rồi bấm **Lưu cấu hình model**. Máy chủ kiểm tra cả hai ID theo danh sách của từng vai trò và lưu cặp ID vào SQLite tại `RP_DB_PATH`. Lựa chọn dùng chung cho mọi phiên trên máy chủ và được khôi phục khi khởi động lại với cùng cơ sở dữ liệu. `RP_COGNITION_MODEL` và `RP_EXPRESSION_MODEL` là cấu hình khởi tạo nếu cơ sở dữ liệu chưa có lựa chọn.
+
+Lượt mới dùng cặp model đang lưu tại thời điểm tiếp nhận. Lượt đang xử lý giữ cặp model đã chụp khi tiếp nhận. Thử lại dùng cấu hình hiện hành cho các chặng được chạy lại, còn kế hoạch và checkpoint được tái sử dụng theo chế độ retry. Khi model mới thiếu mức reasoning đặt trong môi trường, Cognition dùng `auto`. Chế độ `mock` ghi model đã chọn vào trace mô phỏng và chạy cục bộ. Chế độ `live` gửi ID đã chọn qua adapter OpenRouter và Google AI Studio tương ứng.
+
+`GET` và `POST /api/v1/models/profiles` yêu cầu mức `author` trở lên theo `RP_MAX_CLIENT_SCOPE` và đi qua proxy cùng origin. `POST` nhận `cognition_model` và `expression_model`. Hai khóa API được đọc từ môi trường backend. Trình duyệt chỉ nhận trạng thái khóa đã được cấu hình hay chưa.
+
 ## Chạy với model thật (opt-in, có thể tính phí)
 
 ```bash
@@ -66,11 +74,83 @@ cp .env.example .env
 
 ## Kiểm thử & Benchmark
 
+### Hai môi trường Python sạch
+
+Cài phụ thuộc từ PyPI hoặc từ wheelhouse đã chuẩn bị cho hệ điều hành và phiên bản Python đang dùng. Sau bước cài đặt, cả hai bộ test chạy offline với SQLite cục bộ và dữ liệu đi kèm repo.
+
+| Extra | Phạm vi |
+|---|---|
+| `test` | Engine, API mock, SQLite/Vec, fallback khi thiếu model ONNX và benchmark mock. Pytest báo skip các bài cần SDK hoặc FastEmbed. |
+| `test-full` | Toàn bộ bộ cơ bản, hai SDK provider qua `httpx.MockTransport`, và nhánh FastEmbed qua fixture embedding cục bộ. |
+
+Windows PowerShell:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[test]"
+.\.venv\Scripts\python.exe -m pytest -q -rs
+
+py -3.11 -m venv .runtime/venv-test-full
+.\.runtime\venv-test-full\Scripts\python.exe -m pip install -e ".[test-full]"
+.\.runtime\venv-test-full\Scripts\python.exe -m pytest -q -rs
+.\.runtime\venv-test-full\Scripts\python.exe -m ruff check rp_engine tests scripts
+```
+
+macOS/Linux:
+
 ```bash
-.venv/bin/python -m pytest -q
-.venv/bin/python -m ruff check rp_engine tests scripts
-# Benchmark 7 chỉ số offline (hoặc --port 8071 --allow-live nếu đo live):
-.venv/bin/python scripts/benchmark.py --inprocess
-# Production build giao diện & Browser E2E:
-(cd web && npm run build && npx playwright install chromium && npm run test:e2e)
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[test]'
+.venv/bin/python -m pytest -q -rs
+
+python3 -m venv .runtime/venv-test-full
+.runtime/venv-test-full/bin/python -m pip install -e '.[test-full]'
+.runtime/venv-test-full/bin/python -m pytest -q -rs
+.runtime/venv-test-full/bin/python -m ruff check rp_engine tests scripts
+```
+
+Các test SDK dùng khóa giả. Bài test ONNX kiểm tra chọn adapter, tiền tố query/passage, cache và truy xuất bằng fixture.
+
+### Embedding cục bộ và index ký ức
+
+`RP_EMBEDDING_MODE=onnx` là mặc định. Để bật E5-small 384 chiều, cài `.[onnx]` hoặc `.[test-full]`, tải trọng số vào cache một lần khi có mạng rồi đặt `FASTEMBED_CACHE_PATH=.runtime/embedding-cache` trong môi trường backend. Chạy lệnh dưới đây với Python của venv. [Bản ONNX INT8 của E5-small](https://huggingface.co/Xenova/multilingual-e5-small/blob/main/onnx/model_quantized.onnx)
+
+```text
+python -c "from huggingface_hub import snapshot_download; snapshot_download('Xenova/multilingual-e5-small', cache_dir='.runtime/embedding-cache', allow_patterns=['*.json','onnx/model_quantized.onnx'])"
+```
+
+Nếu thiếu SDK hoặc trọng số, backend dùng vector hash cục bộ 256 chiều. Chọn `RP_EMBEDDING_MODE=local` để dùng profile hash trực tiếp. `GET /api/v1/config/policies` hiển thị profile yêu cầu, profile phát hiện được và lý do fallback. `metrics.memory_retrieval` trong kết quả generation ghi provider, model, số chiều và đường đọc hoặc đồng bộ thực tế.
+
+Index được tạo hoặc đồng bộ khi một NPC truy xuất ký ức từ checkpoint. Snapshot vẫn là dữ liệu gốc cho fork, retry, import và database cũ. Index giữ mỗi corpus theo nhánh/NPC, tái sử dụng qua restart và cập nhật khi có thay đổi nội dung, quyền đọc hoặc profile embedding.
+
+### Benchmark offline
+
+Chạy từ thư mục gốc với Python trong venv.
+
+```bash
+.venv/bin/python -m scripts.benchmark --inprocess
+.venv/bin/python -m scripts.benchmark --ablation --runs 1 --blind-output .runtime/benchmark-blind.json
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.benchmark --inprocess
+.\.venv\Scripts\python.exe -m scripts.benchmark --ablation --runs 1 --blind-output .runtime/benchmark-blind.json
+```
+
+Ablation chạy cùng 9 lượt cho cả 5 cấu hình Core và 5 cấu hình Level 7, mỗi lượt tối đa 2 lần gọi model. Các đối chứng model-only dùng snapshot thế giới ban đầu và ghi nhận `model_output`. Level 7 chạy qua API in-process với ACL và Boundary Resolver luôn hoạt động. Cấu hình B–D khớp từ khóa trên từng nhóm bản ghi đã duyệt. Cấu hình E và Core 5 dùng chung runtime đầy đủ. Bộ case gồm kịch bản vàng, cách ly sau cửa khóa, vật phẩm và agency tại quán cà phê, cùng các câu kiểm thử ngữ dụng tiếng Việt giữ riêng dưới `tests/cognitive_knowledge/`.
+
+JSON báo cáo 7 chỉ số gồm lỗi nhận thức, sai trạng thái, đảo ý định, sai xưng hô, độ trễ, token và chi phí, cùng điểm chất lượng lời thoại do người chấm. Báo cáo kèm mẫu số, profile từng stage, trace thành phần và kết quả từng lượt. Token ước lượng trong mock nằm ở trường riêng với usage do provider báo. Chi phí còn thiếu có giá trị `null` và được tính trong `unknown_cost_calls`. `--blind-output` xuất file lời thoại để người đọc chấm độc lập. Điểm chất lượng lời thoại ở trạng thái `pending`. `first_attempt_commit_rate` và lỗi diễn giải có nhãn nằm trong `diagnostics`.
+
+Để đo backend thật đã chạy trên loopback, dùng `python -m scripts.benchmark --port 8071 --allow-live`. Lệnh `--ablation` hỗ trợ chế độ mock.
+
+Chạy `python -m scripts.benchmark_rag --embedding local` để so truy xuất tạm thời và SQLite bền vững trên cùng 61 ký ức. Dùng `--embedding onnx` với cache đã chuẩn bị để đo E5-small. Báo cáo tách lần đồng bộ lạnh, lần đọc index đã có, top-5 và lỗi ACL.
+
+### Build giao diện và Browser E2E
+
+```bash
+cd web
+npm ci
+npm run build
+npx playwright install chromium
+npm run test:e2e
 ```

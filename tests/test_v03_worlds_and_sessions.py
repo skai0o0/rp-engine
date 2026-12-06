@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import sys
+from copy import deepcopy
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from rp_engine import service, world
 from rp_engine.api import create_app
 from rp_engine.living import advance_living_world, update_goals
 from rp_engine.parser import parse_free_text
@@ -15,7 +18,8 @@ from rp_engine.world import initial_state, project_turn
 from rp_engine.worlds import load_world
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.benchmark import run_inprocess
+from scripts.benchmark import BENCHMARK_SUITE, _usage, run_ablation, run_inprocess
+from scripts.benchmark_ablation import verify_execution
 
 
 def _settle(c: TestClient, url: str, gid: str):
@@ -179,20 +183,87 @@ def test_sessions_list_export_import_delete_and_full_retry(tmp_path):
 def test_benchmark_harness_inprocess_mock():
     report = run_inprocess(runs=1)
     assert report["mode"] == "mock"
-    assert report["committed_turns"] == report["planned_turns"] == 6
+    assert report["committed_turns"] == report["planned_turns"] == sum(
+        len(case["turns"]) for case in BENCHMARK_SUITE
+    )
     metrics = report["metrics"]
     for key in (
-        "perception_error_rate",
-        "state_error_rate",
-        "intent_reversal_rate",
-        "pronoun_error_rate",
-        "latency_ms",
-        "token_cost",
-        "first_attempt_commit_rate",
+        "perception_error_rate", "state_error_rate", "intent_reversal_rate", "pronoun_error_rate",
     ):
-        assert key in metrics
-    assert metrics["perception_error_rate"] == 0.0
-    assert metrics["state_error_rate"] == 0.0
-    assert metrics["intent_reversal_rate"] == 0.0
-    assert metrics["pronoun_error_rate"] == 0.0
-    assert metrics["first_attempt_commit_rate"] == 1.0
+        assert metrics[key]["rate"] == 0.0
+        assert metrics[key]["evaluated_turns"] > 0
+    assert metrics["latency_ms"]["evaluated_turns"] == report["committed_turns"]
+    assert metrics["token_cost"]["total_cost_usd"] is None
+    assert metrics["token_cost"]["unknown_cost_calls"] > 0
+    assert metrics["human_rated_dialogue_quality"]["status"] == "pending"
+    assert metrics["human_rated_dialogue_quality"]["score"] is None
+    assert report["diagnostics"]["first_attempt_commit_rate"] == 1.0
+
+
+def test_ablation_measures_distinct_paths_and_rejects_aliases():
+    original = (service.project_turn, service.plan_turn, world.route_cognitive_knowledge)
+    report = run_ablation()
+    assert original == (service.project_turn, service.plan_turn, world.route_cognitive_knowledge)
+    core = report["core_ablation"]
+    level7 = report["l7_ablation"]
+    assert [cell["config"] for cell in core] == [f"core_{i}" for i in range(1, 6)]
+    assert [cell["config"] for cell in level7] == [f"l7_{level}" for level in "ABCDE"]
+    assert len({cell["planned_turns"] for cell in [*core, *level7]}) == 1
+    assert all(cell["committed_turns"] is None for cell in core[:4])
+    assert all(cell["committed_turns"] == cell["planned_turns"] for cell in [core[-1], *level7])
+    assert core[0]["metrics"]["perception_error_rate"]["errors"] > 0
+    assert core[-1]["metrics"]["perception_error_rate"]["errors"] == 0
+    assert {
+        msg["text"] for sample in core[2]["blind_samples"] for msg in sample["dialogue"]
+    } != {msg["text"] for sample in core[3]["blind_samples"] for msg in sample["dialogue"]}
+    for cell in [*core, *level7]:
+        assert cell["mode"] == "mock"
+        assert cell["submitted_turns"] == cell["planned_turns"]
+        assert set(cell["metrics"]) == {
+            "perception_error_rate",
+            "state_error_rate",
+            "intent_reversal_rate",
+            "pronoun_error_rate",
+            "latency_ms",
+            "token_cost",
+            "human_rated_dialogue_quality",
+        }
+        assert all(row["api_calls"] <= 2 for row in cell["records"])
+        assert cell["successful_turns"] == cell["planned_turns"]
+        assert {
+            row["dialogue_sample_id"] for row in cell["records"] if row["dialogue_sample_id"]
+        } == {sample["sample_id"] for sample in cell["blind_samples"]}
+
+    # Simulate accidentally assigning each earlier config the next config's execution.
+    for suite_name, source, target, pattern in (
+        ("core_ablation", 2, 3, "core_4"),
+        ("l7_ablation", 4, 3, "Level 7 D"),
+    ):
+        aliased = deepcopy(report)
+        suite = aliased[suite_name]
+        suite[target]["records"] = suite[source]["records"]
+        with pytest.raises(ValueError, match=pattern):
+            verify_execution(aliased)
+    partial_alias = deepcopy(report)
+    b, c = partial_alias["l7_ablation"][1:3]
+    c["records"][0] = b["records"][0]
+    with pytest.raises(ValueError, match="Level 7 C"):
+        verify_execution(partial_alias)
+    with pytest.raises(ValueError, match="mock mode only"):
+        run_ablation(mode="live")
+
+
+def test_benchmark_never_invents_missing_provider_usage():
+    turn = {
+        "api_calls": 2,
+        "stage_metrics": [
+            {"cost": 0.0, "usage": {"input_tokens": 13}},
+            {"usage": {"input_tokens": 7}, "cost": float("nan")},
+        ],
+    }
+    usage = _usage(turn)
+    assert usage["known_cost_usd"] == 0.0
+    assert usage["total_cost_usd"] is None
+    assert usage["unknown_cost_calls"] == 1
+    assert usage["input_tokens"] == 20
+    assert usage["output_tokens"] is None

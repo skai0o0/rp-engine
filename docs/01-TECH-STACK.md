@@ -59,7 +59,7 @@ Toàn bộ dữ liệu có cấu trúc, toàn văn và vector được đặt tr
 | ORM & Migration | **`SQLAlchemy 2.x`** + **`aiosqlite`** + **`Alembic`** | Tách rõ Repository interface (`state/`, `memory/`, `session/`) để dễ kiểm thử và giữ khả năng nâng cấp lên PostgreSQL + pgvector ở V2 nếu cần. |
 | Chiến lược Branching | **Copy-on-Fork trong 1 SQLite ACID Transaction** | Khi rẽ nhánh từ `S0/S1/S2`, nhân bản toàn bộ bản ghi state/memory/knowledge/belief/open_questions đang hiệu lực tới mốc fork sang `branch_id` mới. Mọi truy vấn chỉ cần lọc theo `branch_id` — cô lập nhánh tuyệt đối 100%. |
 | Lexical Search | **`SQLite FTS5`** (`unicode61` / custom Vietnamese normalization) | Tìm kiếm từ khóa chính xác tên riêng, sự kiện, lịch sử hội thoại và câu hỏi truy xuất (`retrieval_questions`). |
-| Vector Search | **`sqlite-vec`** | Lưu embedding ngay trong SQLite (`vec0`) với **chiều vector động** cấu hình theo metadata (`embedding_metadata`, mặc định `384` cho `multilingual-e5-small`). |
+| Vector Search | **`sqlite-vec`** | Lưu embedding ngay trong SQLite (`vec0`). `memory_index_scopes` ghi provider, model và số chiều theo nhánh/NPC. E5-small có 384 chiều. Fallback hash cục bộ có 256 chiều. |
 | Hybrid Fusion | **Reciprocal Rank Fusion (`RRF`)** (code Python) | Kết hợp thứ hạng FTS5 + `sqlite-vec` theo công thức $RRF(d) = \sum \frac{1}{k + r_i(d)}$ (mặc định $k=60$). |
 | Tiền lọc quyền (Mandatory ACL Pre-Filter) | SQLite Relational Filter trước khi xếp hạng | Bắt buộc tính tập hợp hợp lệ trước khi chấm tương đồng: $M_{\text{eligible}} = \{ m \in M \mid \text{canRead}(c, m) \land m.\text{branch\_id} = b_{\text{active}} \}$. Tuyệt đối **không** search vector toàn cục trên mọi nhánh rồi mới lọc. |
 

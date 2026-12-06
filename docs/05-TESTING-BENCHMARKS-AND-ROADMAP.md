@@ -76,6 +76,8 @@ Ablation 5 cấu hình ở trên giữ DeepSeek/Gemma làm cặp đối chứng 
 - **Mục tiêu thành công:** ≥90% số lượt hợp lệ đã gửi có lời thoại qua validation và commit ngay lần đầu, không retry, trong tối đa 2 lần gọi LLM. Tính cả timeout, abort và output lỗi vào mẫu số; thống kê retry riêng.
 - **Mục tiêu pilot:** p90 từ submit đến lời thoại đã commit dưới 60 giây (công bố kèm tỷ lệ timeout); chi phí trung bình dưới `USD 0.003`/lượt commit, tính cả lần gọi lỗi/retry có tính phí. Đây là mục tiêu benchmark, không phải số đo hoặc cam kết SLO hiện tại.
 
+Kiểm chứng offline dùng `python -m scripts.benchmark --ablation`. Cùng 9 lượt được chạy ở mỗi cấu hình Core và Level 7. Báo cáo có trace từng thành phần, usage quan sát được, chi phí chưa biết và mẫu chấm mù. Điểm người chấm ở trạng thái `pending`. Pilot với model hosted vẫn hoãn.
+
 ### Level 7 Ablation Suite (Configs A–E)
 Sau khi bật tầng **Level 7 — Cognitive Knowledge & Interpretation Engine**, chạy thêm giao thức đối chứng 5 cấu hình (`A: V1 chưa có L7` → `E: D + toàn bộ Cognitive Knowledge Router`) trên tập kiểm thử giữ lại `tests/cognitive_knowledge/` (tuyệt đối loại khỏi chỉ mục retrieval) theo đặc tả tại [08-LEVEL7-COGNITIVE-KNOWLEDGE.md](08-LEVEL7-COGNITIVE-KNOWLEDGE.md#203-ablation-testing). Không tắt ACL hay Boundary Resolver khi benchmark.
 
@@ -106,7 +108,7 @@ Theo quyết định `ADR-001`, `ADR-010` và `ADR-011`, đội ngũ dựng mộ
 
 ### Lộ trình Triển khai Đầy đủ V1 (51 hạng mục = Core 40 + Level 7: 6 + Level 8 ACC: 5)
 
-Các phase có liên kết chặt chẽ có thể triển khai gối đầu; bộ `Simulation Test` và `pytest` phải chạy ngay từ **Phase 0**.
+Các ô đánh dấu dưới đây liệt kê phạm vi đặc tả V1. Trạng thái thực thi, bằng chứng và các điều kiện nghiệm thu còn lại của từng hạng mục được cập nhật trong ma trận đối chiếu. Các phase có thể triển khai gối đầu. Bộ `Simulation Test` và `pytest` chạy từ **Phase 0**. [Ma trận nghiệm thu V1](12-INDEPENDENT-ACCEPTANCE-MATRIX.md)
 
 ### Phase 0 — Kernel Foundation (5 hạng mục)
 - [ ] Turn Lifecycle
@@ -156,6 +158,8 @@ Các phase có liên kết chặt chẽ có thể triển khai gối đầu; b�
 - [ ] Memory Lifecycle
 
 **Tiêu chuẩn hoàn thành (DoD & Exit Gate):** Vận hành trọn vẹn `SQLite FTS5 + sqlite-vec` với RRF fusion và `retrieval_questions`; tách biệt `world_fact`, `claim`, `belief` với nguồn gốc (`provenance`); vượt qua `Memory Retrieval Test`, `False Belief Test` và chạy xanh **Golden E2E 3-Turn Fixture**.
+
+Memory RAG đã qua kiểm thử offline với index SQLite theo nhánh/NPC, snapshot cố định theo retry và rebuild khi đổi profile embedding. `python -m scripts.benchmark_rag` so cùng 61 ký ức và 4 truy vấn, mỗi truy vấn lặp 20 lần. Local hash 256 chiều và E5-small ONNX INT8 384 chiều đều giữ danh sách top-5 giữa hai đường truy xuất, đạt 2/2 nhãn hồi tưởng và 0 lỗi ACL. Số liệu độ trễ của fixture nhỏ chỉ mô tả lần đo cục bộ. Báo cáo tách lần đồng bộ lạnh và lần đọc index đã có.
 
 ### Phase 5 — Living World (6 hạng mục)
 - [ ] World Clock

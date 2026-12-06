@@ -36,7 +36,7 @@ from .living import (
     set_speaker_cooldown,
     update_goals,
 )
-from .memory import recent_witnessed_dialogue, retrieve_memories
+from .memory import MemoryRanker, recent_witnessed_dialogue, retrieve_memories
 from .plugins import default_plugins_config
 from .questions import build_pre_retrieval_queries
 from .simulation import ensure_simulation_state
@@ -287,7 +287,11 @@ def _normalize_preset_text(text: str) -> str:
 
 
 def project_turn(
-    state: dict, segments: list[dict], *, branch_id: str | None = None
+    state: dict,
+    segments: list[dict],
+    *,
+    branch_id: str | None = None,
+    memory_ranker: MemoryRanker | None = None,
 ) -> tuple[dict, dict]:
     """Run local actions in order, then scope actual events to each eligible NPC.
 
@@ -731,7 +735,7 @@ def project_turn(
         interrupt_actor_activity(next_state, npc_id, reason="addressed")
     resume_paused_activities(next_state, exclude_ids=addressed_npcs)
     update_goals(world, next_state)
-    actors, options = _scope(world, next_state, evidence)
+    actors, options = _scope(world, next_state, evidence, memory_ranker=memory_ranker)
     memory_ids = {actor["npc_id"]: [m["id"] for m in actor["memories"]] for actor in actors}
     context: dict = {"events": events, "actors": actors}
     knowledge_meta: dict = {}
@@ -828,7 +832,9 @@ def _matches(room_event: dict, reaction: dict, knowledge: dict) -> bool:
     )
 
 
-def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
+def _scope(
+    world: dict, state: dict, evidence: dict, *, memory_ranker: MemoryRanker | None = None
+) -> tuple[list[dict], dict]:
     user = world["player"]["id"]
     opts = {}
     for npc_id, items in evidence.items():
@@ -932,7 +938,9 @@ def _scope(world: dict, state: dict, evidence: dict) -> tuple[list[dict], dict]:
         )
         query_parts = build_pre_retrieval_queries(world, state, npc_id, evidence[npc_id])
         query_text = " | ".join(query_parts)
-        memories = retrieve_memories(world, state, npc_id, query_text, limit=5, recent_limit=2)
+        memories = retrieve_memories(
+            world, state, npc_id, query_text, limit=5, recent_limit=2, ranker=memory_ranker
+        )
         beliefs = [
             {
                 "id": b["id"],
@@ -1103,6 +1111,7 @@ def plan_turn(
     exclude_action_ids: list[str] | set[str] | None = None,
     decision_seed: int | None = None,
     decision_temperature: float | None = None,
+    memory_ranker: MemoryRanker | None = None,
 ) -> tuple[dict, dict]:
     """Validate the proposal against S1 authority; determine prospective S2.
 
@@ -1252,7 +1261,7 @@ def plan_turn(
             step_memories = [
                 mem["content"]
                 for mem in retrieve_memories(
-                    world, state, npc_id, query_text, limit=3, recent_limit=1
+                    world, state, npc_id, query_text, limit=3, recent_limit=1, ranker=memory_ranker
                 )
             ]
             if step_memories:

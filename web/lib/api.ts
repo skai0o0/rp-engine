@@ -301,6 +301,7 @@ export type ModelProfiles = {
     api_key_configured: boolean;
   };
 };
+export type ModelSelection = { cognition_model: string; expression_model: string };
 export type WorldCreatePayload = {
   id: string;
   name: string;
@@ -558,6 +559,7 @@ const safeErrors: Record<string, string> = {
   acc_cognition_invalidated: "Cấu hình Cognition ACC đã thay đổi; cần dùng chế độ Toàn lượt (S0) để thử lại.",
   builtin_world_protected: "Không thể chỉnh sửa hoặc xóa thế giới tích hợp sẵn.",
   invalid_world_pack: "Dữ liệu thế giới hoặc thẻ nhân vật chưa hợp lệ.",
+  invalid_model_profile: "Model đã chọn không có trong danh sách của máy chủ.",
   scope_forbidden: "Quyền hiển thị yêu cầu vượt quá giới hạn máy chủ đang cấu hình.",
   unsafe_asset: "Tệp hình ảnh không hợp lệ, vượt quá 350 KB hoặc chứa mã nguy hiểm.",
   invalid_asset_id: "Mã tài nguyên phải dài 2–64 ký tự (chữ, số, _, ., -).",
@@ -755,6 +757,7 @@ export const api = {
   accPresets: (signal?: AbortSignal) =>
     requestJson<{ presets: AccPreset[] }>("acc/presets", { signal }),
   modelProfiles: (signal?: AbortSignal) => requestJson<ModelProfiles>("models/profiles", { signal }),
+  updateModelProfiles: (body: ModelSelection) => requestJson<ModelProfiles>("models/profiles", { body }),
   worlds: (signal?: AbortSignal) => requestJson<{ worlds: WorldInfo[] }>("worlds", { signal }),
   createWorld: (body: WorldCreatePayload) =>
     requestJson<{ world: Record<string, unknown> }>("worlds", { body }),

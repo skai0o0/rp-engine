@@ -58,7 +58,7 @@ Tài liệu này lưu lại **12 quyết định kiến trúc đã chốt** cho 
 - **Bối cảnh:** Máy chủ chạy trực tiếp là `VietRP-Server` (`Python 3.11.2`, `4 vCPU`, `7.7 GiB RAM`, không có GPU). Nạp đồng thời `BAAI/bge-m3` + Local NLI `mDeBERTa-v3` bằng ONNX CPU sẽ ngốn 2–3 GB RAM và làm tăng độ trễ đáng kể.
 - **Quyết định:**
   1. Chuẩn hóa runtime tối thiểu từ **`Python 3.11+`** (tương thích trực tiếp với môi trường máy chủ, không ép `3.12+`).
-  2. Tầng Embedding mặc định dùng **Local ONNX INT8 siêu nhẹ `intfloat/multilingual-e5-small`** (`384-dim`, ~120 MB RAM) qua `EmbeddingProvider`, kèm công tắc cấu hình chuyển sang **Google AI Studio Embedding API** (`gemini-embedding-001`, 0 MB RAM VPS). Bảng vector dùng chiều động lưu trong `embedding_metadata` thay vì hard-code `1024`.
+  2. Tầng embedding mặc định dùng **Local ONNX INT8 `intfloat/multilingual-e5-small`** (384 chiều) từ cache. Nếu thiếu SDK hoặc trọng số, backend dùng profile hash cục bộ 256 chiều. Có thể cấu hình **Google AI Studio Embedding API** (`gemini-embedding-001`). Bảng `memory_index_scopes` ghi provider, model và số chiều thực tế.
   3. **Hoãn Local NLI nặng ở Vertical Slice (`semantic_classifier.enabled: false` mặc định):** Dùng Deterministic Validator (`JSON Schema`, `plan_step_id`, `speech_act`, `AddressMatrix` pronoun check, `Knowledge ACL` leakage check) trước; chỉ bật ONNX NLI sau khi có số liệu Ablation Benchmark chứng minh nhu cầu.
 - **Phương án đã loại:** Chạy full `bge-m3 + mDeBERTa-v3` ONNX CPU ngay từ đầu hoặc phụ thuộc 100% cloud embedding không có fallback local.
 - **Hệ quả:** Giữ tổng RAM runtime nhẹ trên VPS 7.7 GiB RAM; cần ghi nhận rõ tỷ lệ lọt `sycophancy` trong giai đoạn V0.1 trước khi bật NLI.

@@ -3,7 +3,7 @@ api_budget:
   max_llm_calls_per_generation: 2
   allow_third_llm_call_on_error: false
 embedding:
-  mode: local
+  mode: onnx
   onnx_model: intfloat/multilingual-e5-small
   google_model: gemini-embedding-001
 simulation:

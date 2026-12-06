@@ -21,6 +21,7 @@ dependencies = [
 live = ["google-genai>=2.25,<4", "openai>=2,<3"]
 onnx = ["fastembed>=0.7,<1"]
 test = ["pytest>=8,<10", "ruff>=0.11,<1", "hypothesis>=6.100,<7"]
+test-full = ["rp-engine[test,live,onnx]"]
 
 [tool.setuptools.packages.find]
 include = ["rp_engine*"]

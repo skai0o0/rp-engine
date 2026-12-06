@@ -30,6 +30,7 @@ const errors = new Set([
   "acc_cognition_invalidated",
   "builtin_world_protected",
   "invalid_world_pack",
+  "invalid_model_profile",
   "scope_forbidden",
   "unpermitted_fact_leak",
   "private_thought_leak",
@@ -74,8 +75,8 @@ function match(parts: string[], method: string) {
   if (parts.length === 2 && method === "GET" && resource === "acc" && session === "presets") {
     return true;
   }
-  if (parts.length === 2 && method === "GET" && resource === "models" && session === "profiles") {
-    return true;
+  if (parts.length === 2 && resource === "models" && session === "profiles") {
+    return method === "GET" || method === "POST";
   }
   if (parts.length === 2 && method === "GET" && resource === "config" && session === "policies") {
     return true;
@@ -134,6 +135,7 @@ function match(parts: string[], method: string) {
 const cache = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 const maxBody = 96_000;
 const maxAssetBody = 512_000;
+const maxModelBody = 512;
 function reject(status: number, code: string) {
   return Response.json({ detail: { code } }, { status, headers: cache });
 }
@@ -195,6 +197,7 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
   const { path } = await context.params;
   if (!match(path, request.method)) return reject(404, "not_found");
   const stream = path.at(-1) === "stream" && path.length === 5;
+  const isModelProfiles = path.length === 2 && path[0] === "models" && path[1] === "profiles";
   const isAssetUpload = request.method === "POST" && path.length === 1 && path[0] === "assets";
   const isAssetFile =
     request.method === "GET" && path.length === 3 && path[0] === "assets" && path[1] === "files";
@@ -207,7 +210,8 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
       ) {
         return reject(415, "json_required");
       }
-      const decoded = await boundedBody(request, isAssetUpload ? maxAssetBody : maxBody);
+      const limit = isAssetUpload ? maxAssetBody : isModelProfiles ? maxModelBody : maxBody;
+      const decoded = await boundedBody(request, limit);
       if (decoded === null) return reject(413, "payload_too_large");
       body = decoded;
     }
@@ -216,6 +220,8 @@ async function proxy(request: NextRequest, context: RouteContext<"/api/v1/[...pa
     const scope = request.nextUrl.searchParams.get("scope");
     if (scope && /^(player|author|debug)$/.test(scope)) {
       url.searchParams.set("scope", scope);
+    } else if (isModelProfiles && scope !== null) {
+      return reject(422, "invalid_request");
     }
     const branchIdParam = request.nextUrl.searchParams.get("branch_id");
     if (branchIdParam && id.test(branchIdParam)) {

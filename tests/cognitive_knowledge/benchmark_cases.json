@@ -1,0 +1,56 @@
+[
+  {
+    "name": "held_out_pragmatics",
+    "scenario": "golden",
+    "world_id": "house",
+    "turns": [
+      {
+        "segments": [
+          {
+            "kind": "say",
+            "target": "alice",
+            "text": "Anh hay lắm."
+          }
+        ],
+        "expect_location": "Phòng khách",
+        "appraisal_target": "alice",
+        "acceptable_appraisals": [
+          "warm_or_conciliatory",
+          "unknown"
+        ]
+      },
+      {
+        "segments": [
+          {
+            "kind": "open",
+            "target": "kitchen_door"
+          },
+          {
+            "kind": "move",
+            "target": "kitchen"
+          },
+          {
+            "kind": "say",
+            "target": "bella",
+            "text": "Anh hay lắm."
+          }
+        ],
+        "expect_location": "Nhà bếp",
+        "appraisal_target": "bella",
+        "acceptable_appraisals": [
+          "tense_or_guarded"
+        ]
+      },
+      {
+        "segments": [
+          {
+            "kind": "say",
+            "target": "bella",
+            "text": "Thôi, tùy cậu vậy."
+          }
+        ],
+        "expect_location": "Nhà bếp"
+      }
+    ]
+  }
+]

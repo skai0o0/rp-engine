@@ -9,6 +9,7 @@ import re
 import sqlite3
 import struct
 import zlib
+from collections.abc import Callable
 from contextlib import closing
 from functools import cache
 from unicodedata import category, normalize
@@ -134,6 +135,23 @@ MEMORY_HALF_LIVES_SECONDS: dict[str, float | None] = {
 _GOOGLE_EMBED_CACHE: dict[str, list[float]] = {}
 _ONNX_EMBED_CACHE: dict[str, list[float]] = {}
 _DEFAULT_ONNX_MODEL = "intfloat/multilingual-e5-small"
+_LOCAL_VECTOR_MODEL = "rp-local-hash-v1"
+_GOOGLE_VECTOR_MODEL = "gemini-embedding-001"
+MemoryRanker = Callable[[str, list[dict], str], tuple[dict[str, float], dict[str, float]]]
+
+
+def _embedding_mode() -> str:
+    return os.environ.get("RP_EMBEDDING_MODE", "onnx").strip().lower() or "onnx"
+
+
+def _onnx_model() -> str:
+    return os.environ.get("RP_ONNX_EMBEDDING_MODEL", _DEFAULT_ONNX_MODEL).strip()
+
+
+def _embedding_model(mode: str) -> str:
+    return {"onnx": _onnx_model(), "google": _GOOGLE_VECTOR_MODEL, "local": _LOCAL_VECTOR_MODEL}[
+        mode
+    ]
 
 
 def _fold(text: str) -> str:
@@ -201,7 +219,7 @@ def _cosine_sparse(a: dict[int, float], b: dict[int, float]) -> float:
 
 def _google_embedding(text: str) -> list[float] | None:
     """Opt-in cached Google text embedding lookup (only when RP_EMBEDDING_MODE=google)."""
-    if os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower() != "google":
+    if _embedding_mode() != "google":
         return None
     key = os.environ.get("GOOGLE_AI_STUDIO_API_KEY", "").strip()
     if not key:
@@ -213,7 +231,7 @@ def _google_embedding(text: str) -> list[float] | None:
         from google import genai
 
         with genai.Client(enterprise=False, api_key=key) as client:
-            res = client.models.embed_content(model="gemini-embedding-001", contents=text)
+            res = client.models.embed_content(model=_GOOGLE_VECTOR_MODEL, contents=text)
             vals = [float(v) for v in res.embeddings[0].values]
             if vals:
                 _GOOGLE_EMBED_CACHE[digest] = vals
@@ -225,24 +243,48 @@ def _google_embedding(text: str) -> list[float] | None:
 
 @cache
 def _get_onnx_embedder(model_name: str):
-    from fastembed import TextEmbedding
+    try:
+        from fastembed import TextEmbedding
+        from fastembed.common.model_description import ModelSource, PoolingType
 
-    return TextEmbedding(model_name=model_name)
+        if model_name == _DEFAULT_ONNX_MODEL and not any(
+            row["model"].casefold() == model_name.casefold()
+            for row in TextEmbedding.list_supported_models()
+        ):
+            # FastEmbed's built-in E5 entry is the 1024-dimensional large model.
+            TextEmbedding.add_custom_model(
+                model=model_name,
+                pooling=PoolingType.MEAN,
+                normalization=True,
+                sources=ModelSource(hf="Xenova/multilingual-e5-small"),
+                dim=384,
+                model_file="onnx/model_quantized.onnx",
+                output_name="last_hidden_state",
+            )
+        return TextEmbedding(model_name=model_name, local_files_only=True)
+    except Exception:  # noqa: BLE001 - missing optional SDK, model cache or ONNX runtime
+        return None
 
 
 def _onnx_embedding(text: str, *, is_query: bool = False) -> list[float] | None:
-    """Opt-in local ONNX INT8 embedding via fastembed (`RP_EMBEDDING_MODE=onnx`)."""
-    if os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower() != "onnx":
+    """Run a cached ONNX model with a separate E5 prefix for query and passage."""
+    if _embedding_mode() != "onnx":
         return None
-    model_name = os.environ.get("RP_ONNX_EMBEDDING_MODEL", _DEFAULT_ONNX_MODEL).strip()
+    model_name = _onnx_model()
     prefixed = f"{'query' if is_query else 'passage'}: {text.strip()}"
     digest = hashlib.sha256(f"{model_name}:{prefixed}".encode()).hexdigest()
     if digest in _ONNX_EMBED_CACHE:
         return _ONNX_EMBED_CACHE[digest]
     try:
         embedder = _get_onnx_embedder(model_name)
+        if embedder is None:
+            return None
         vals = [float(x) for x in next(iter(embedder.embed([prefixed])))]
-        if vals:
+        if (
+            vals
+            and all(math.isfinite(item) for item in vals)
+            and (model_name != _DEFAULT_ONNX_MODEL or len(vals) == 384)
+        ):
             _ONNX_EMBED_CACHE[digest] = vals
             return vals
     except Exception:  # noqa: BLE001 - safe offline fallback
@@ -251,7 +293,7 @@ def _onnx_embedding(text: str, *, is_query: bool = False) -> list[float] | None:
 
 
 def _dense_embedding(text: str, *, is_query: bool = False) -> tuple[list[float], str]:
-    mode = os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower()
+    mode = _embedding_mode()
     if mode == "onnx" and (vec := _onnx_embedding(text, is_query=is_query)) is not None:
         return vec, "onnx"
     if mode == "google" and (vec := _google_embedding(text)) is not None:
@@ -274,19 +316,48 @@ def _sqlite_vec_available() -> bool:
 
 
 def embedding_status() -> dict[str, object]:
-    """Report active embedding strategy & `sqlite-vec` availability (no network probes)."""
-    mode = os.environ.get("RP_EMBEDDING_MODE", "local").strip().lower() or "local"
+    """Describe the requested profile and locally detectable fallback."""
+    mode = _embedding_mode()
     onnx_installed = False
     try:
         import fastembed  # noqa: F401
 
         onnx_installed = True
-    except ImportError:
+    except (ImportError, OSError):
         onnx_installed = False
+    fallback = None
+    effective_mode = mode
+    if mode == "onnx" and (not onnx_installed or _get_onnx_embedder(_onnx_model()) is None):
+        effective_mode = "local"
+        fallback = "onnx_model_unavailable" if onnx_installed else "onnx_dependency_unavailable"
+    elif mode == "google" and not os.environ.get("GOOGLE_AI_STUDIO_API_KEY", "").strip():
+        effective_mode = "local"
+        fallback = "google_key_unavailable"
+    elif mode not in {"onnx", "google", "local"}:
+        effective_mode = "local"
+        fallback = "unknown_embedding_mode"
     return {
         "mode": mode,
-        "onnx_model": os.environ.get("RP_ONNX_EMBEDDING_MODEL", _DEFAULT_ONNX_MODEL).strip(),
+        "onnx_model": _onnx_model(),
         "onnx_installed": onnx_installed,
+        "requested_model": _embedding_model(mode) if mode in {"onnx", "google", "local"} else None,
+        "requested_dimensions": (
+            384
+            if mode == "onnx" and _onnx_model() == _DEFAULT_ONNX_MODEL
+            else _LOCAL_DIM
+            if mode == "local"
+            else None
+        ),
+        "effective_mode": effective_mode,
+        "effective_model": _embedding_model(effective_mode),
+        "effective_dimensions": (
+            _LOCAL_DIM
+            if effective_mode == "local"
+            else 384
+            if effective_mode == "onnx" and _onnx_model() == _DEFAULT_ONNX_MODEL
+            else None
+        ),
+        "fallback_reason": fallback,
         "sqlite_vec_enabled": _sqlite_vec_available(),
     }
 
@@ -388,31 +459,26 @@ def normalize_memory(mem_id: str, raw: dict, world: dict) -> dict:
     }
 
 
-def retrieve_memories(
-    world: dict,
-    state: dict,
-    npc_id: str,
-    query_text: str,
-    *,
-    limit: int = 5,
-    recent_limit: int = 2,
-) -> list[dict]:
-    """Pre-filter memories + summaries by Knowledge ACL (`witnesses`), then fuse FTS5 + sqlite-vec via RRF."""
+def _snapshot_memories(world: dict, state: dict, npc_id: str) -> list[dict]:
+    def is_witness(record: object) -> bool:
+        return (
+            isinstance(record, dict)
+            and isinstance(record.get("witnesses"), (list, tuple))
+            and npc_id in record["witnesses"]
+        )
+
     memories = state.get("memories") or {}
     eligible = [
-        normalize_memory(mem_id, raw, world)
-        for mem_id, raw in memories.items()
-        if npc_id in raw.get("witnesses", [])
+        normalize_memory(mem_id, raw, world) for mem_id, raw in memories.items() if is_witness(raw)
     ]
     for summary in state.get("memory_summaries") or []:
-        if npc_id in summary.get("witnesses", []):
+        if is_witness(summary):
             eligible.append(normalize_memory(summary["id"], summary, world))
 
-    if not eligible:
-        return []
+    return eligible
 
-    by_id = {mem["id"]: mem for mem in eligible}
-    current_turn = max(1, int(state.get("turn", 1)))
+
+def _ephemeral_ranking(eligible: list[dict], query_text: str) -> tuple[dict, dict]:
     tokens = _fts_tokens(query_text)
     lexical_scores: dict[str, float] = {}
 
@@ -469,6 +535,33 @@ def retrieve_memories(
                 sim = _cosine_dense(q_dense, d_vec)
                 if sim > 0.05:
                     semantic_scores[mid] = sim
+
+    return lexical_scores, semantic_scores
+
+
+def retrieve_memories(
+    world: dict,
+    state: dict,
+    npc_id: str,
+    query_text: str,
+    *,
+    limit: int = 5,
+    recent_limit: int = 2,
+    ranker: MemoryRanker | None = None,
+) -> list[dict]:
+    """Filter witnesses first, then fuse the authorized lexical and vector rankings."""
+    eligible = _snapshot_memories(world, state, npc_id)
+    if not eligible or limit <= 0:
+        return []
+    by_id = {mem["id"]: mem for mem in eligible}
+    current_turn = max(1, int(state.get("turn", 1)))
+    lexical_scores, semantic_scores = {}, {}
+    if query_text.strip():
+        lexical_scores, semantic_scores = (
+            ranker(npc_id, eligible, query_text)
+            if ranker is not None
+            else _ephemeral_ranking(eligible, query_text)
+        )
 
     # Reciprocal Rank Fusion (RRF, k=60)
     rrf_scores: dict[str, float] = {}

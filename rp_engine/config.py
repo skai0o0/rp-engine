@@ -21,7 +21,7 @@ class ApiBudgetConfig(_PermissiveModel):
 
 
 class EmbeddingConfig(_PermissiveModel):
-    mode: str = "local"
+    mode: str = "onnx"
     onnx_model: str = "intfloat/multilingual-e5-small"
     google_model: str = "gemini-embedding-001"
 

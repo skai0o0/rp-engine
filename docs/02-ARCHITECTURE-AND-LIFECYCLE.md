@@ -93,7 +93,7 @@ Học từ cơ chế hooks của Claude Code, toàn bộ **8 hook** chạy **100
 | `before_expression` | Trước API Call #2 | `filterPrivateData`: xác nhận không còn dữ liệu mật hay `thought` trái phép trong payload gửi Gemma. |
 | `after_expression` | Sau API Call #2 | `validateOutput`: đối chiếu `plan_step_id`, phát hiện rò rỉ tri thức hoặc đảo ngược ý định. |
 | `before_commit` | Trước Transaction Commit | `validateState`: kiểm tra toàn vẹn bất biến (`base_state_version`, không âm thời gian, không nhân bản thực thể). |
-| `after_commit` | Sau khi ghi `S3` | `updateMemoryIndex`: cập nhật chỉ mục FTS5/sqlite-vec, ghi trace observability, tính suy giảm ký ức. |
+| `after_commit` | Sau khi ghi `S3` | Snapshot đã commit cung cấp corpus cho lần truy xuất tiếp theo. Index FTS5/sqlite-vec đồng bộ khi truy vấn checkpoint, dựa trên nội dung được ACL cho phép và profile embedding. |
 
 ---
 
@@ -135,6 +135,8 @@ Thực thi cơ chế **Question-Driven Cognitive RAG**: coi User Input như mộ
    - *Tâm lý & Hành động (`EMO_001`, `GOAL_001`, `ACT_001`):* Cảm xúc, mục tiêu, tính khả thi hành động.
 2. **Question Trigger Tree:** Nhánh kích hoạt theo loại sự kiện (`movement` → `LOC_001..003, PER_001..002`; `speech` → người nghe, xưng hô, chủ đề; `contact` → khoảng cách, quan hệ, khả thi; `recall` → ký ức, lời hứa, tri thức) để không phải chạy toàn bộ ngân hàng câu hỏi mỗi lượt.
 3. **Question-Indexed Hybrid RAG:** Mỗi `MemoryRecord` đính kèm danh sách `retrieval_questions` (sinh lúc lưu ký ức) được lập chỉ mục FTS5 + `sqlite-vec` trỏ ngược về `memory_id` gốc.
+   - Mỗi nhánh/NPC có corpus riêng để BM25 và KNN chỉ xét ký ức mà NPC được đọc. Bảng `memory_index_scopes` lưu phiên bản checkpoint, dấu vân tay corpus, provider, model và số chiều. Chỉ mục là dữ liệu dẫn xuất từ snapshot.
+   - Retry từ lịch sử đồng bộ đúng checkpoint đã ghim. Nhánh fork và session import tự tạo corpus khi truy xuất lần đầu. Khi đang dự phóng S2, corpus có dữ liệu chưa commit được xếp hạng tạm thời.
    - *Lưu ý:* Câu hỏi chỉ là **đường dẫn truy xuất**, không phải bằng chứng sự thật — Engine phải đọc `MemoryRecord` gốc để kiểm tra nội dung thực.
    - *Tích cực khi RAG rỗng:* Nếu nhân vật truy vấn từ góc nhìn của mình mà không ra kết quả (vd: Celine không biết vì sao Bella giận), kết quả `unknown` trở thành **động cơ** để nhân vật chủ động hỏi thăm.
 4. **Open Question Store:** Lưu các câu hỏi chưa có đáp án (`curiosity`, `importance`, `created_at_turn`, `resolution_conditions`) như một phần trạng thái nhận thức, giúp NPC chủ động khơi lại thắc mắc nhiều lượt sau.

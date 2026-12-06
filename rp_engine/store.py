@@ -15,7 +15,15 @@ from os import PathLike, fspath
 from threading import Lock
 from uuid import uuid4
 
+from .memory_index import SCHEMA as MEMORY_INDEX_SCHEMA
+from .memory_index import MemoryIndex, drop_branch_indexes
+
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS model_selection (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    cognition_model TEXT NOT NULL,
+    expression_model TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     scenario TEXT NOT NULL,
@@ -123,10 +131,11 @@ class Store:
         # A private in-memory SQLite database lasts only as long as its connection.
         self._memory_lock = Lock()
         self._memory = self._open() if self._path == ":memory:" else None
+        self.memory_index = MemoryIndex(self._transaction)
         with self._connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             with db:
-                db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "COMMIT;")
+                db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + MEMORY_INDEX_SCHEMA + "COMMIT;")
             cols = {row["name"] for row in db.execute("PRAGMA table_info(generations)").fetchall()}
             sess_cols = {
                 row["name"] for row in db.execute("PRAGMA table_info(sessions)").fetchall()
@@ -164,6 +173,23 @@ class Store:
         with self._connection() as db, db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
+
+    def model_selection(self) -> tuple[str, str] | None:
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT cognition_model, expression_model FROM model_selection WHERE singleton = 1"
+            ).fetchone()
+        return (row["cognition_model"], row["expression_model"]) if row is not None else None
+
+    def set_model_selection(self, cognition_model: str, expression_model: str) -> None:
+        with self._transaction(write=True) as db:
+            db.execute(
+                """INSERT INTO model_selection(singleton, cognition_model, expression_model)
+                   VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET
+                   cognition_model = excluded.cognition_model,
+                   expression_model = excluded.expression_model""",
+                (cognition_model, expression_model),
+            )
 
     @staticmethod
     def _head(db: sqlite3.Connection, session_id: str) -> sqlite3.Row:
@@ -389,6 +415,7 @@ class Store:
             self._head(db, session_id)
             self._require_idle(db, session_id)
             db.execute("PRAGMA defer_foreign_keys = ON")
+            drop_branch_indexes(db, session_id)
             db.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
             db.execute("DELETE FROM acc_branch_states WHERE session_id = ?", (session_id,))
             db.execute("DELETE FROM generations WHERE session_id = ?", (session_id,))
@@ -529,10 +556,19 @@ class Store:
             return self._generation_view(self._attempt(db, session_id, generation_id)), True
 
     def base_state(self, session_id: str, generation_id: str) -> dict:
+        snapshot = self.base_checkpoint(session_id, generation_id)
+        return {"state": snapshot["state"], "messages": snapshot["messages"]}
+
+    def base_checkpoint(self, session_id: str, generation_id: str) -> dict:
         with self._transaction() as db:
             attempt = self._attempt(db, session_id, generation_id)
             base = self._snapshot(db, attempt["base_branch_id"], attempt["base_version"])
-            return {"state": json.loads(base["state"]), "messages": json.loads(base["messages"])}
+            return {
+                "state": json.loads(base["state"]),
+                "messages": json.loads(base["messages"]),
+                "branch_id": attempt["base_branch_id"],
+                "version": attempt["base_version"],
+            }
 
     def progress(
         self,

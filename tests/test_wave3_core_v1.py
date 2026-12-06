@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from rp_engine import memory
 from rp_engine.acc import compile_acc_stage, validate_acc_entry
 from rp_engine.api import create_app
 from rp_engine.budget import apply_cognition_budget, apply_expression_budget
@@ -136,7 +137,6 @@ def test_01_yaml_policies_engine_config_and_character_pack(tmp_path, monkeypatch
 def test_02_sqlite_vec_rag_acl_memory_lifecycle_and_onnx_fallback(monkeypatch):
     status = embedding_status()
     assert status["sqlite_vec_enabled"] is True
-    assert status["onnx_installed"] is True
 
     world = load_world("house")
     state = initial_state("golden")
@@ -146,9 +146,15 @@ def test_02_sqlite_vec_rag_acl_memory_lifecycle_and_onnx_fallback(monkeypatch):
     celine_mems = retrieve_memories(world, state, "celine", "Tại sao Bella giận chuyện sinh nhật?")
     assert not any(m["id"] == "mem_082" for m in celine_mems)
 
-    # ONNX mode falls back gracefully if model download is unavailable offline.
+    # Exercise unavailable model handling without asking an SDK to download a model.
+    def unavailable_model(model_name):
+        raise OSError("model cache unavailable")
+
+    monkeypatch.setattr(memory, "_get_onnx_embedder", unavailable_model)
     monkeypatch.setenv("RP_EMBEDDING_MODE", "onnx")
-    monkeypatch.setenv("RP_ONNX_EMBEDDING_MODEL", "nonexistent/offline-model-guard")
+    monkeypatch.setenv("RP_ONNX_EMBEDDING_MODEL", "test-offline-fallback")
+    _, backend = memory._dense_embedding("sinh nhật Bella", is_query=True)
+    assert backend == "local"
     fallback_mems = retrieve_memories(world, state, "alice", "sinh nhật Bella")
     assert any(m["id"] == "mem_082" for m in fallback_mems)
 
@@ -185,6 +191,36 @@ def test_02_sqlite_vec_rag_acl_memory_lifecycle_and_onnx_fallback(monkeypatch):
         st_b["memories"]["m_recalled"]["recall_strength"]
         > st_a["memories"]["m_plain"]["recall_strength"]
     )
+
+
+def test_onnx_retrieval_uses_optional_adapter_offline(monkeypatch):
+    fastembed = pytest.importorskip("fastembed")
+    seen = []
+
+    class OfflineTextEmbedding:
+        def __init__(self, model_name, *, local_files_only):
+            assert model_name == "test-offline-embedding"
+            assert local_files_only is True
+
+        def embed(self, texts):
+            for text in texts:
+                seen.append(text)
+                yield [1.0, 0.2, 0.0]
+
+    monkeypatch.setattr(fastembed, "TextEmbedding", OfflineTextEmbedding)
+    monkeypatch.setenv("RP_EMBEDDING_MODE", "onnx")
+    monkeypatch.setenv("RP_ONNX_EMBEDDING_MODEL", "test-offline-embedding")
+    monkeypatch.setattr(memory, "_ONNX_EMBED_CACHE", {})
+    memory._get_onnx_embedder.cache_clear()
+    try:
+        assert embedding_status()["onnx_installed"] is True
+        assert memory._dense_embedding("sinh nhật Bella", is_query=True) == ([1.0, 0.2, 0.0], "onnx")
+        rows = retrieve_memories(load_world("house"), initial_state("golden"), "alice", "sinh nhật Bella")
+        assert any(row["id"] == "mem_082" for row in rows)
+        assert seen.count("query: sinh nhật Bella") == 1
+        assert any(text.startswith("passage: ") for text in seen)
+    finally:
+        memory._get_onnx_embedder.cache_clear()
 
 
 def test_03_immutable_events_table_branches_acl_and_config_policies_api(tmp_path):

@@ -1,11 +1,13 @@
 import { Download, Globe, Image as ImageIcon, Package, Plus, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { api, errorCopy } from "../lib/api";
 import type {
   AssetCreatePayload,
   AssetRecord,
   AssetType,
   CommunityWorldPackage,
   ModelProfiles,
+  ModelSelection,
   WorldCreatePayload,
   WorldInfo,
 } from "../lib/api";
@@ -21,12 +23,115 @@ type ActorDraft = {
   avatarUrl: string;
 };
 
+function ModelProfileSettings() {
+  const [profiles, setProfiles] = useState<ModelProfiles | null>(null);
+  const [draft, setDraft] = useState<ModelSelection | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadingError, setLoadingError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.modelProfiles(controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
+      setProfiles(data);
+      setDraft({
+        cognition_model: data.cognition.active_model,
+        expression_model: data.expression.active_model,
+      });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setLoadingError(errorCopy(error));
+    });
+    return () => controller.abort();
+  }, [loadAttempt]);
+
+  if (loadingError) return (
+    <>
+      <p className="inline-error" role="alert">{loadingError}</p>
+      <button type="button" className="button secondary" onClick={() => {
+        setLoadingError("");
+        setLoadAttempt((attempt) => attempt + 1);
+      }}>
+        Tải lại cấu hình model
+      </button>
+    </>
+  );
+  if (!profiles || !draft) return <p className="helper" role="status">Đang tải cấu hình model…</p>;
+
+  const changed = draft.cognition_model !== profiles.cognition.active_model ||
+    draft.expression_model !== profiles.expression.active_model;
+
+  async function save(selection: ModelSelection) {
+    setSaving(true);
+    setSaveError("");
+    setSaved(false);
+    try {
+      const data = await api.updateModelProfiles(selection);
+      setProfiles(data);
+      setDraft({
+        cognition_model: data.cognition.active_model,
+        expression_model: data.expression.active_model,
+      });
+      setSaved(true);
+    } catch (error) {
+      setSaveError(errorCopy(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="studio-form-grid" aria-busy={saving} onSubmit={(event) => {
+      event.preventDefault();
+      if (changed && !saving) void save(draft);
+    }}>
+      <p className="helper">
+        Model đã lưu được dùng cho tất cả phiên trên máy chủ này từ lượt xử lý mới tiếp theo.
+        Khóa API được cấu hình trong <code>.env</code> của máy chủ.
+      </p>
+      {profiles.mode === "mock" && (
+        <p className="helper">Chế độ mô phỏng ghi model đã chọn vào số liệu lượt và chạy hoàn toàn cục bộ.</p>
+      )}
+      {(["cognition", "expression"] as const).map((role) => {
+        const profile = profiles[role];
+        const field = `${role}_model` as const;
+        const label = role === "cognition" ? "Cognition" : "Expression";
+        return (
+          <div className="stage-metric-card" key={role}>
+            <label htmlFor={`studio-${field}`} className="field-label">Model {label}</label>
+            <select id={`studio-${field}`} value={draft[field]} disabled={saving} onChange={(event) => {
+              setDraft({ ...draft, [field]: event.target.value });
+              setSaved(false);
+              setSaveError("");
+            }}>
+              {profile.models.map((model) => <option key={model} value={model}>{model}</option>)}
+            </select>
+            <div className="stage-metric-top">
+              <span>Đang dùng</span><code>{profile.active_model}</code>
+            </div>
+            <p className="helper">
+              {role === "cognition" && `Reasoning ${profiles.cognition.reasoning} · `}
+              Output {profile.output_mode} · Khóa API {profile.api_key_configured ? "đã cấu hình" : "chưa cấu hình"}
+            </p>
+          </div>
+        );
+      })}
+      {saveError && <p className="inline-error" role="alert">{saveError}</p>}
+      {saved && <p className="helper" role="status">Đã lưu cấu hình model.</p>}
+      <button type="submit" className="button primary" disabled={!changed || saving}>
+        {saving ? "Đang lưu cấu hình model…" : "Lưu cấu hình model"}
+      </button>
+    </form>
+  );
+}
+
 export function CreatorStudioDialog({
   open,
   onClose,
   worlds,
   activeWorldId,
-  modelProfiles,
   assets,
   onCreateAsset,
   onDeleteAsset,
@@ -43,7 +148,6 @@ export function CreatorStudioDialog({
   onClose: () => void;
   worlds: WorldInfo[];
   activeWorldId: string;
-  modelProfiles: ModelProfiles | null;
   assets: AssetRecord[];
   onCreateAsset: (payload: AssetCreatePayload) => Promise<void>;
   onDeleteAsset: (assetId: string) => Promise<void>;
@@ -1192,53 +1296,8 @@ export function CreatorStudioDialog({
           id="studio-panel-models"
           role="tabpanel"
           aria-labelledby="studio-tab-models"
-          className="studio-form-grid"
         >
-          {modelProfiles ? (
-            <>
-              <div className="stage-metric-card">
-                <div className="stage-metric-top">
-                  <strong>Cognition (Stage 1)</strong>
-                  <code>{modelProfiles.cognition.active_model}</code>
-                </div>
-                <p className="helper">
-                  Reasoning: {modelProfiles.cognition.reasoning} · Output:{" "}
-                  {modelProfiles.cognition.output_mode} · API Key:{" "}
-                  {modelProfiles.cognition.api_key_configured ? "Đã cấu hình ở máy chủ" : "Chưa có"}
-                </p>
-                <div className="pill-wrap">
-                  {modelProfiles.cognition.models.map((m) => (
-                    <span key={m} className="tag neutral">
-                      {m}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <div className="stage-metric-card">
-                <div className="stage-metric-top">
-                  <strong>Expression (Stage 2)</strong>
-                  <code>{modelProfiles.expression.active_model}</code>
-                </div>
-                <p className="helper">
-                  Output: {modelProfiles.expression.output_mode} · API Key:{" "}
-                  {modelProfiles.expression.api_key_configured ? "Đã cấu hình ở máy chủ" : "Chưa có"}
-                </p>
-                <div className="pill-wrap">
-                  {modelProfiles.expression.models.map((m) => (
-                    <span key={m} className="tag neutral">
-                      {m}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <p className="helper">
-                BYOK an toàn: Khóa API chỉ lưu trong <code>.env</code> phía máy chủ cục bộ, không
-                bao giờ gửi xuống trình duyệt.
-              </p>
-            </>
-          ) : (
-            <p className="helper">Đang tải thông tin cấu hình model…</p>
-          )}
+          {open && <ModelProfileSettings />}
         </div>
       )}
     </dialog>

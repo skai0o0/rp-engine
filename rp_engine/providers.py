@@ -7,7 +7,7 @@ import json
 import math
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
@@ -48,19 +48,19 @@ class ModelProfile:
 
 
 # Alternatives are selectable profiles, not an ordered runtime fallback chain.
-_COGNITION_MODELS = (
+COGNITION_MODELS = (
     "z-ai/glm-5.3-flash",
     "openai/gpt-oss-20b",
     "openai/gpt-oss-120b",
     "deepseek/deepseek-v4.1-flash-1017",
 )
-_COGNITION_REASONING = {
+COGNITION_REASONING = {
     "z-ai/glm-5.3-flash": {"low", "medium", "high"},
     "openai/gpt-oss-20b": {"low", "medium", "high"},
     "openai/gpt-oss-120b": {"low", "medium", "high"},
     "deepseek/deepseek-v4.1-flash-1017": {"off"},
 }
-_EXPRESSION_MODELS = ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
+EXPRESSION_MODELS = ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
 _OPENROUTER_URL = "https://openrouter.ai/api/v1"
 _GOOGLE_URL = "https://generativelanguage.googleapis.com"
 
@@ -218,7 +218,7 @@ def _status_code(status: int | None) -> str:
 
 
 @dataclass(frozen=True)
-class _HostedProvider:
+class HostedProvider:
     cognition: ModelProfile
     expression: ModelProfile
     timeout: float
@@ -489,23 +489,67 @@ def _optional_temperature(name: str) -> float | None:
     return val
 
 
+def configured_model_profiles() -> tuple[ModelProfile, ModelProfile]:
+    """Read server defaults without contacting a provider or loading credentials."""
+    cognition = os.environ.get("RP_COGNITION_MODEL", COGNITION_MODELS[0]).strip()
+    expression = os.environ.get("RP_EXPRESSION_MODEL", EXPRESSION_MODELS[0]).strip()
+    route = os.environ.get("RP_COGNITION_ROUTE", "").strip() or None
+    if cognition not in COGNITION_MODELS or expression not in EXPRESSION_MODELS:
+        raise ProviderError("provider_config")
+    if route is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}", route):
+        raise ProviderError("provider_config")
+    reasoning = os.environ.get("RP_COGNITION_REASONING", "auto").strip().lower()
+    if reasoning != "auto" and reasoning not in COGNITION_REASONING[cognition]:
+        raise ProviderError("provider_config")
+    return (
+        ModelProfile(
+            "openrouter",
+            cognition,
+            _output_mode("RP_COGNITION_OUTPUT"),
+            route,
+            reasoning,
+            _optional_temperature("RP_COGNITION_TEMPERATURE"),
+        ),
+        ModelProfile(
+            "google_ai_studio",
+            expression,
+            _output_mode("RP_EXPRESSION_OUTPUT"),
+            temperature=_optional_temperature("RP_EXPRESSION_TEMPERATURE"),
+        ),
+    )
+
+
+def active_model_profiles(
+    defaults: tuple[ModelProfile, ModelProfile], selection: tuple[str, str] | None
+) -> tuple[ModelProfile, ModelProfile]:
+    if selection is None:
+        return defaults
+    cognition, expression = defaults
+    cognition_id, expression_id = selection
+    # A saved model may disappear from an allowlist after a software update.
+    if cognition_id in COGNITION_MODELS:
+        reasoning = (
+            cognition.reasoning
+            if cognition.reasoning in COGNITION_REASONING[cognition_id]
+            else "auto"
+        )
+        cognition = replace(cognition, model=cognition_id, reasoning=reasoning)
+    if expression_id in EXPRESSION_MODELS:
+        expression = replace(expression, model=expression_id)
+    return cognition, expression
+
+
 def build_provider(
     mode: str | None = None,
     *,
     openrouter_transport: httpx.AsyncBaseTransport | None = None,
     google_transport: httpx.AsyncBaseTransport | None = None,
-) -> _HostedProvider:
+) -> HostedProvider:
     """Build live profiles from backend configuration; this does not contact any API."""
     if mode not in (None, "live", "hosted"):
         raise ProviderError("provider_config")
 
-    cognition = os.environ.get("RP_COGNITION_MODEL", _COGNITION_MODELS[0]).strip()
-    expression = os.environ.get("RP_EXPRESSION_MODEL", _EXPRESSION_MODELS[0]).strip()
-    route = os.environ.get("RP_COGNITION_ROUTE", "").strip() or None
-    if cognition not in _COGNITION_MODELS or expression not in _EXPRESSION_MODELS:
-        raise ProviderError("provider_config")
-    if route is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}", route):
-        raise ProviderError("provider_config")
+    cognition_profile, expression_profile = configured_model_profiles()
     try:
         timeout = float(os.environ.get("RP_PROVIDER_TIMEOUT_SECONDS", "30"))
     except ValueError:
@@ -513,27 +557,14 @@ def build_provider(
     if not math.isfinite(timeout) or not 0 < timeout <= 3600:
         raise ProviderError("provider_config")
 
-    reasoning = os.environ.get("RP_COGNITION_REASONING", "auto").strip().lower()
-    if reasoning != "auto" and reasoning not in _COGNITION_REASONING.get(cognition, ()):
-        raise ProviderError("provider_config")
-    cog_temp = _optional_temperature("RP_COGNITION_TEMPERATURE")
-    exp_temp = _optional_temperature("RP_EXPRESSION_TEMPERATURE")
-    cognition_profile = ModelProfile(
-        "openrouter", cognition, _output_mode("RP_COGNITION_OUTPUT"), route, reasoning, cog_temp
-    )
-    expression_profile = ModelProfile(
-        "google_ai_studio",
-        expression,
-        _output_mode("RP_EXPRESSION_OUTPUT"),
-        temperature=exp_temp,
-    )
     openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     google_key = os.environ.get("GOOGLE_AI_STUDIO_API_KEY", "").strip()
     if not openrouter_key or not google_key:
         raise ProviderError("provider_missing_credentials")
+    route = cognition_profile.route
     if route and (openrouter_key in route or google_key in route):
         raise ProviderError("provider_config")
-    return _HostedProvider(
+    return HostedProvider(
         cognition_profile,
         expression_profile,
         timeout,

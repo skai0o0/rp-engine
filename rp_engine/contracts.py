@@ -64,6 +64,11 @@ class SessionCreate(Contract):
     genre: Key | None = None
 
 
+class ModelProfilesUpdate(Contract):
+    cognition_model: str = Field(min_length=1, max_length=120)
+    expression_model: str = Field(min_length=1, max_length=120)
+
+
 class GenreUpdateRequest(Contract):
     genre: Key
     expected_branch_id: Key

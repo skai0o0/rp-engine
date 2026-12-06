@@ -1,11 +1,16 @@
 import asyncio
 import json
 import traceback
+from threading import Event
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from rp_engine.api import create_app
 from rp_engine.providers import ProviderError, build_provider
+from rp_engine.service import MockBackend
+from rp_engine.world import mock_proposal
 
 _OPENROUTER_KEY = "fake-openrouter-key-for-transport-only"
 _GOOGLE_KEY = "fake-ai-studio-key-for-transport-only"
@@ -415,3 +420,172 @@ def test_fenced_json_local_repair_is_strict():
         )
         with pytest.raises(ProviderError, match="^provider_invalid_output$"):
             asyncio.run(bad_provider.cognize({}))
+
+
+def test_studio_profile_remaps_hosted_calls_and_preserves_inflight_and_retry(tmp_path, monkeypatch):
+    pytest.importorskip("openai")
+    pytest.importorskip("google.genai")
+    monkeypatch.setenv("RP_EMBEDDING_MODE", "local")
+    monkeypatch.setenv("RP_MAX_CLIENT_SCOPE", "author")
+    monkeypatch.setenv("RP_COGNITION_REASONING", "medium")
+    db_path = tmp_path / "models.sqlite3"
+    profiles_url = "/api/v1/models/profiles"
+    selection = {
+        "cognition_model": "deepseek/deepseek-v4.1-flash-1017",
+        "expression_model": "gemma-4-26b-a4b-it",
+    }
+    first_cognition = Event()
+    release_cognition = Event()
+
+    async def router(request):
+        if not first_cognition.is_set():
+            first_cognition.set()
+            assert await asyncio.to_thread(release_cognition.wait, 10)
+        context = json.loads(_json(request)["messages"][-1]["content"])
+        output = mock_proposal(context)
+        assert output["candidates"]
+        return httpx.Response(200, json=_call_openrouter_response({"content": json.dumps(output)}))
+
+    async def google(request):
+        output = await MockBackend().express(json.loads(_json(request)["input"]))
+        return httpx.Response(
+            200,
+            json=_call_google_response(
+                [
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "text", "text": json.dumps(output.payload)}],
+                    }
+                ]
+            ),
+        )
+
+    def settle(client, url):
+        stream = client.get(f"{url}/stream")
+        assert "event: terminal" in stream.text
+        response = client.get(url)
+        _assert_no_provider_keys(response.text)
+        generation = response.json()
+        assert generation["status"] == "committed", generation
+        return generation
+
+    provider, calls = _mock_provider(router=router, google=google)
+    app = create_app(db_path, mode="live", backend=provider)
+    with TestClient(app, base_url="http://localhost") as client:
+        session = client.post("/api/v1/sessions", json={"scenario": "golden"}).json()
+        session_url = f"/api/v1/sessions/{session['id']}"
+        turn_request = {
+            "client_request_id": "before-switch",
+            "expected_state_version": session["version"],
+            "branch_id": session["branch_id"],
+            "segments": [
+                {
+                    "kind": "say",
+                    "target": "alice",
+                    "topic": "ask_about_bella",
+                    "text": "Bella sao vậy? Từ sáng đến giờ cô ấy cứ tránh mặt tôi.",
+                }
+            ],
+        }
+        first = client.post(f"{session_url}/turns", json=turn_request)
+        assert first.status_code == 202
+        first_id = first.json()["id"]
+        first_url = f"{session_url}/generations/{first_id}"
+        try:
+            assert first_cognition.wait(10)
+            update = client.post(profiles_url, json=selection)
+            assert update.status_code == 200
+            _assert_no_provider_keys(update.text)
+            assert update.json()["cognition"]["active_model"] == selection["cognition_model"]
+            assert update.json()["cognition"]["reasoning"] == "auto"
+            assert update.json()["expression"]["active_model"] == selection["expression_model"]
+            assert client.get(session_url).json()["version"] == session["version"]
+        finally:
+            release_cognition.set()
+
+        generation = settle(client, first_url)
+        assert generation["api_calls"] == 2
+        assert generation["metrics"]["cognition"]["model"] == "z-ai/glm-5.3-flash"
+        assert generation["metrics"]["expression"]["model"] == "gemma-4-31b-it"
+        assert [_json(request)["model"] for request in calls] == [
+            "z-ai/glm-5.3-flash",
+            "gemma-4-31b-it",
+        ]
+        assert _json(calls[0])["reasoning"] == {"effort": "medium", "exclude": True}
+        assert client.post(f"{session_url}/turns", json=turn_request).json()["id"] == first_id
+        assert len(calls) == 2
+
+    provider, calls = _mock_provider(router=router, google=google)
+    app = create_app(db_path, mode="live", backend=provider)
+    with TestClient(app, base_url="http://localhost") as client:
+        profiles = client.get(profiles_url).json()
+        assert profiles["cognition"]["active_model"] == selection["cognition_model"]
+        assert profiles["expression"]["active_model"] == selection["expression_model"]
+        for retry_mode, called_models in (
+            ("expression", [selection["expression_model"]]),
+            ("full", [selection["cognition_model"], selection["expression_model"]]),
+        ):
+            calls.clear()
+            current = client.get(session_url).json()
+            retry = client.post(
+                f"{first_url}/retry",
+                json={
+                    "mode": retry_mode,
+                    "client_request_id": f"retry-{retry_mode}",
+                    "branch_id": current["branch_id"],
+                    "expected_state_version": current["version"],
+                },
+            )
+            assert retry.status_code == 202, retry.text
+            generation = settle(client, f"{session_url}/generations/{retry.json()['id']}")
+            assert generation["api_calls"] == len(called_models)
+            assert [_json(request)["model"] for request in calls] == called_models
+            stage_metrics = {
+                stage: generation["metrics"][stage]["model"]
+                for stage in ("cognition", "expression")
+                if stage in generation["metrics"]
+            }
+            assert list(stage_metrics.values()) == called_models
+            if retry_mode == "full":
+                assert "reasoning" not in _json(calls[0])
+        assert client.get(first_url).json()["metrics"]["expression"]["model"] == "gemma-4-31b-it"
+
+
+def _assert_no_provider_keys(text):
+    assert not any(key in text for key in (_OPENROUTER_KEY, _GOOGLE_KEY, _HARNESS_KEY))
+
+
+def test_studio_profile_scope_and_strict_allowlists(tmp_path, monkeypatch):
+    monkeypatch.setenv("RP_MAX_CLIENT_SCOPE", "author")
+    url = "/api/v1/models/profiles"
+    selection = {"cognition_model": "openai/gpt-oss-120b", "expression_model": "gemma-4-26b-a4b-it"}
+    with TestClient(
+        create_app(tmp_path / "models.sqlite3", mode="mock"), base_url="http://localhost"
+    ) as client:
+        saved = client.post(url, json=selection)
+        assert saved.status_code == 200
+        _assert_no_provider_keys(saved.text)
+        for invalid, expected in (
+            (
+                {**selection, "cognition_model": selection["expression_model"]},
+                "invalid_model_profile",
+            ),
+            ({**selection, "expression_model": _GOOGLE_KEY}, "invalid_model_profile"),
+            ({**selection, "api_key": _OPENROUTER_KEY}, "invalid_request"),
+        ):
+            rejected = client.post(url, json=invalid)
+            assert rejected.status_code == 422
+            assert rejected.json()["detail"]["code"] == expected
+            _assert_no_provider_keys(rejected.text)
+        assert client.get(url).json() == saved.json()
+        assert client.get(f"{url}?scope=player").status_code == 403
+        assert client.get(f"{url}?scope=debug").status_code == 403
+        assert (
+            client.post(
+                url, json=selection, headers={"origin": "https://other.example"}
+            ).status_code
+            == 403
+        )
+        monkeypatch.setenv("RP_MAX_CLIENT_SCOPE", "player")
+        assert client.get(url).status_code == 403
+        assert client.post(f"{url}?scope=author", json=selection).status_code == 403

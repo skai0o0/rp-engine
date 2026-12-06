@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from typing import Literal
@@ -27,6 +28,7 @@ from .contracts import (
     CommunityInstallRequest,
     EditTurnRequest,
     GenreUpdateRequest,
+    ModelProfilesUpdate,
     PluginActionRequest,
     PluginsUpdateRequest,
     RetryRequest,
@@ -43,6 +45,16 @@ from .knowledge import get_knowledge_status, is_valid_genre
 from .memory import embedding_status
 from .plugins import ensure_gameplay_state, execute_plugin_action, normalize_plugins_config
 from .presentation import build_presentation_view, build_replay_frames
+from .providers import (
+    COGNITION_MODELS,
+    COGNITION_REASONING,
+    EXPRESSION_MODELS,
+    HostedProvider,
+    ModelProfile,
+    active_model_profiles,
+    build_provider,
+    configured_model_profiles,
+)
 from .service import (
     Backend,
     MockBackend,
@@ -68,6 +80,7 @@ from .worlds import (
 )
 
 SAFE_JSON = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+_REQUEST_BODY_LIMITS = {"/api/v1/assets": 512_000, "/api/v1/models/profiles": 512}
 LOCAL_ORIGINS = {
     f"http://{host}:{port}" for host in ("localhost", "127.0.0.1", "[::1]") for port in (3000, 8000)
 }
@@ -109,8 +122,6 @@ def create_app(
         elif selected == "mock":
             adapter = MockBackend()
         else:
-            from .providers import build_provider
-
             adapter = build_provider("live")
         path = Path(
             db_path if db_path is not None else os.getenv("RP_DB_PATH", ".runtime/rp.sqlite3")
@@ -118,13 +129,37 @@ def create_app(
         path.parent.mkdir(parents=True, exist_ok=True)
         store = Store(path)
         store.recover()
+        defaults = (
+            (adapter.cognition, adapter.expression)
+            if isinstance(adapter, HostedProvider)
+            else configured_model_profiles()
+        )
+
+        def resolve_model_profiles() -> tuple[ModelProfile, ModelProfile]:
+            return active_model_profiles(defaults, store.model_selection())
+
+        def backend_for_turn() -> Backend:
+            cognition, expression = resolve_model_profiles()
+            if isinstance(adapter, HostedProvider):
+                return replace(adapter, cognition=cognition, expression=expression)
+            return MockBackend((cognition.model, expression.model))
+
         timeout = (
             deadline if deadline is not None else float(os.getenv("RP_GENERATION_DEADLINE", "65"))
         )
         if not 0 < timeout <= 300:
             raise RuntimeError("RP_GENERATION_DEADLINE must be between 0 and 300 seconds")
         app.state.mode = selected
-        app.state.service = TurnService(store, adapter, timeout)
+        app.state.model_defaults = defaults
+        app.state.resolve_model_profiles = resolve_model_profiles
+        app.state.service = TurnService(
+            store,
+            adapter,
+            timeout,
+            backend_for_turn=backend_for_turn
+            if isinstance(adapter, HostedProvider) or backend is None
+            else None,
+        )
         try:
             yield
         finally:
@@ -150,7 +185,7 @@ def create_app(
                 )
                 if content_type != "application/json":
                     return error_response("json_required", 415)
-                max_bytes = 512_000 if request.url.path == "/api/v1/assets" else 96_000
+                max_bytes = _REQUEST_BODY_LIMITS.get(request.url.path, 96_000)
                 length = request.headers.get("content-length")
                 if length and length.isdecimal():
                     if int(length) > max_bytes:
@@ -205,27 +240,46 @@ def create_app(
             "api_budget": load_engine_config()["api_budget"],
         }
 
-    @app.get(router + "/models/profiles")
-    async def read_model_profiles():
-        from .providers import _COGNITION_MODELS, _COGNITION_REASONING, _EXPRESSION_MODELS
-
+    def model_profiles_view(cognition: ModelProfile, expression: ModelProfile) -> dict:
         return {
             "mode": app.state.mode,
             "cognition": {
-                "active_model": os.getenv("RP_COGNITION_MODEL", _COGNITION_MODELS[0]).strip(),
-                "reasoning": os.getenv("RP_COGNITION_REASONING", "auto").strip().lower(),
-                "output_mode": os.getenv("RP_COGNITION_OUTPUT", "json").strip().lower(),
-                "models": list(_COGNITION_MODELS),
-                "reasoning_support": {k: sorted(v) for k, v in _COGNITION_REASONING.items()},
+                "active_model": cognition.model,
+                "reasoning": cognition.reasoning,
+                "output_mode": cognition.output_mode,
+                "models": list(COGNITION_MODELS),
+                "reasoning_support": {k: sorted(v) for k, v in COGNITION_REASONING.items()},
                 "api_key_configured": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
             },
             "expression": {
-                "active_model": os.getenv("RP_EXPRESSION_MODEL", _EXPRESSION_MODELS[0]).strip(),
-                "output_mode": os.getenv("RP_EXPRESSION_OUTPUT", "json").strip().lower(),
-                "models": list(_EXPRESSION_MODELS),
+                "active_model": expression.model,
+                "output_mode": expression.output_mode,
+                "models": list(EXPRESSION_MODELS),
                 "api_key_configured": bool(os.getenv("GOOGLE_AI_STUDIO_API_KEY", "").strip()),
             },
         }
+
+    @app.get(router + "/models/profiles")
+    async def read_model_profiles(scope: Literal["player", "author", "debug"] = Query("author")):
+        if scope == "player" or not _scope_allowed(scope):
+            return error_response("scope_forbidden", 403)
+        return model_profiles_view(*app.state.resolve_model_profiles())
+
+    @app.post(router + "/models/profiles")
+    async def update_model_profiles(
+        body: ModelProfilesUpdate,
+        scope: Literal["player", "author", "debug"] = Query("author"),
+    ):
+        if scope == "player" or not _scope_allowed(scope):
+            return error_response("scope_forbidden", 403)
+        selection = (body.cognition_model, body.expression_model)
+        if (
+            body.cognition_model not in COGNITION_MODELS
+            or body.expression_model not in EXPRESSION_MODELS
+        ):
+            return error_response("invalid_model_profile", 422)
+        app.state.service.store.set_model_selection(*selection)
+        return model_profiles_view(*active_model_profiles(app.state.model_defaults, selection))
 
     @app.get(router + "/worlds")
     async def read_worlds():

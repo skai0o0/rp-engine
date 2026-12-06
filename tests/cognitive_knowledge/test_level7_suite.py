@@ -1,4 +1,4 @@
-"""Held-out Level 7 Cognitive Knowledge & Interpretation Test Suite (16 categories + Ablation).
+"""Held-out Level 7 Cognitive Knowledge & Interpretation Test Suite.
 
 This directory (`tests/cognitive_knowledge/`) is strictly isolated from runtime L7 retrieval.
 """
@@ -540,40 +540,39 @@ def test_16_budget_compliance_and_provider_failure(tmp_path):
         assert c.get(f"/api/v1/sessions/{sid}").json()["version"] == 0
 
 
-def test_17_level7_ablation_suite():
+def test_17_router_reference_options_preserve_boundary_resolver():
     world = load_world("house")
     state = initial_state("golden")
     ev = {"bella": [{"id": "e1.1", "kind": "say", "text": "Anh hay lắm."}]}
 
-    ablation: dict[str, dict] = {}
-    for cfg_name, mode, genre in (
-        ("A_no_knowledge", "no_knowledge", "slice_of_life"),
-        ("B_no_contrastive", "no_contrastive", "slice_of_life"),
-        ("C_full", "full", "slice_of_life"),
-        ("D_genre_override", "full", "romance_slice_of_life"),
-        ("E_no_policy", "no_policy", "slice_of_life"),
+    results: dict[str, dict] = {}
+    for name, mode, genre in (
+        ("no_knowledge", "no_knowledge", "slice_of_life"),
+        ("no_contrastive", "no_contrastive", "slice_of_life"),
+        ("full", "full", "slice_of_life"),
+        ("genre_override", "full", "romance_slice_of_life"),
+        ("no_policy_hints", "no_policy", "slice_of_life"),
     ):
-        ablation[cfg_name] = route_cognitive_knowledge(world, state, ev, genre_id=genre, mode=mode)
+        results[name] = route_cognitive_knowledge(world, state, ev, genre_id=genre, mode=mode)
 
-    assert ablation["A_no_knowledge"]["bundle"] is None
-    assert ablation["B_no_contrastive"]["bundle"]["contrastive_pairs"] == []
-    assert ablation["C_full"]["bundle"]["contrastive_pairs"]
-    assert ablation["C_full"]["bundle"]["policies"]
-    assert ablation["C_full"]["tokens_est"] <= 1200
-    assert ablation["D_genre_override"]["bundle"]["genre"]["id"] == "romance_slice_of_life"
-    assert ablation["E_no_policy"]["bundle"]["policies"] == []
-    # Invariant: genre override in D keeps exact same BoundaryResolver outcome as C.
-    perm_c = resolve_permission(
+    assert results["no_knowledge"]["bundle"] is None
+    assert results["no_contrastive"]["bundle"]["contrastive_pairs"] == []
+    assert results["full"]["bundle"]["contrastive_pairs"]
+    assert results["full"]["bundle"]["policies"]
+    assert results["full"]["tokens_est"] <= 1200
+    assert results["genre_override"]["bundle"]["genre"]["id"] == "romance_slice_of_life"
+    assert results["no_policy_hints"]["bundle"]["policies"] == []
+    default_genre = resolve_permission(
         world["actors"]["bella"], state, "bella", "physical_contact", genre_id="slice_of_life"
     )
-    perm_d = resolve_permission(
+    alternate_genre = resolve_permission(
         world["actors"]["bella"],
         state,
         "bella",
         "physical_contact",
         genre_id="romance_slice_of_life",
     )
-    assert perm_c["status"] == perm_d["status"] == "denied"
+    assert default_genre["status"] == alternate_genre["status"] == "denied"
 
 
 def test_18_unknown_permission_not_confirmed_and_appraisal_math_and_culture_schema():
