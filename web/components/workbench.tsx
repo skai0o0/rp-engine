@@ -114,6 +114,9 @@ export function Workbench() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [inspector, setInspector] = useState<InspectorData | null>(null);
   const [inspectorScope, setInspectorScope] = useState<VisibilityScope>("debug");
+  const currentInspector = inspector?.scope === inspectorScope && inspector.branch_id === session?.branch_id &&
+    inspector.version === session?.version && (!inspector.last_attempt || inspector.last_attempt.id === session?.last_generation?.id)
+    ? inspector : null;
   const presentation = presentationData?.scope === inspectorScope &&
     presentationData.session_id === session?.id && presentationData.branch_id === session?.branch_id
       ? presentationData : null;
@@ -1022,7 +1025,7 @@ export function Workbench() {
             showHud={showHud}
             sessionsList={sessionsList}
             generation={generation}
-            inspector={inspector?.scope === inspectorScope && inspector.branch_id === session?.branch_id ? inspector : null}
+            inspector={currentInspector}
             genres={knowledgeStatus?.genres ?? []}
             onChangeGenre={changeGenre}
             accPresets={accPresets}

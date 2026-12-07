@@ -399,6 +399,9 @@ class HostedProvider:
             except APIStatusError as error:
                 raise _CallError(_status_code(error.status_code)) from None
 
+        resolved_model = getattr(response, "model", None)
+        if isinstance(resolved_model, str) and re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,150}", resolved_model):
+            metrics["resolved_model"] = resolved_model
         usage = getattr(response, "usage", None)
         if usage is not None:
             details = getattr(usage, "completion_tokens_details", None)
@@ -419,6 +422,8 @@ class HostedProvider:
         if not choices or len(choices) != 1:
             raise _InvalidOutput
         choice = choices[0]
+        if choice.finish_reason in {"stop", "length", "tool_calls", "content_filter", "function_call"}:
+            metrics["finish_reason"] = choice.finish_reason
         message = choice.message
         if getattr(message, "refusal", None):
             raise _InvalidOutput

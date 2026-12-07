@@ -115,6 +115,8 @@ def test_openrouter_structured_json_and_actual_usage():
     assert result.metrics == {
         "provider": "openrouter",
         "model": "z-ai/glm-5.3-flash",
+        "resolved_model": "ignored-provider-model",
+        "finish_reason": "stop",
         "mode": "live",
         "output_mode": "json",
         "prompt_version": providers.resolve_prompt_versions(
@@ -456,6 +458,26 @@ def test_http_errors_are_safe_and_attempted_once(sdk, stage, handler_arg, status
         assert forbidden not in public
     assert _OPENROUTER_KEY not in repr(provider)
     assert _GOOGLE_KEY not in repr(provider)
+
+
+def test_openrouter_length_telemetry_survives_failure_without_content():
+    from rp_engine.service import _metrics
+
+    pytest.importorskip("openai")
+    response = _call_openrouter_response(
+        {"content": "private malformed draft"},
+        finish="length",
+        usage={"prompt_tokens": 745, "completion_tokens": 4096, "total_tokens": 4841},
+    )
+    provider, requests = _mock_provider(router=lambda request: httpx.Response(200, json=response))
+    with pytest.raises(ProviderError, match="^provider_invalid_output$") as caught:
+        asyncio.run(provider.express({"steps": []}))
+    assert len(requests) == 1
+    metrics = _metrics(caught.value.metrics)
+    assert metrics["model"] != metrics["resolved_model"] == "ignored-provider-model"
+    assert metrics["finish_reason"] == "length"
+    assert metrics["output_tokens"] == 4096
+    assert "private malformed draft" not in repr(metrics)
 
 
 def test_invalid_contract_does_not_fallback_and_keeps_usage():

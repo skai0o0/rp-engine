@@ -35,6 +35,7 @@ from .world import (
     _npc_reply_audience,
     _passage,
     _perceive,
+    _queued_reply_context,
     _supports,
 )
 from .worlds import world_for_state
@@ -668,7 +669,34 @@ class _ActionQueue:
             event_id,
             queued=True,
         )
+        self.add_witnessed_context(step, opportunity.source_id)
         return step, trace[0]["utility_score"]
+
+    def add_witnessed_context(self, step: dict, source_id: str) -> None:
+        source = self.events[source_id]
+        step["witnessed_source"] = {
+            "id": source_id,
+            "kind": source["kind"],
+            "actor_id": source["actor_id"],
+            **(
+                {"intent": source["payload"]["intent"]}
+                if "intent" in source["payload"]
+                else {}
+            ),
+        }
+
+    def scope_shared_speech_sources(self) -> None:
+        steps = self.expression["steps"]
+        recipients = {self.user}
+        for step in steps:
+            recipients.add(step["speaker_id"])
+            recipients.update(step["audience_ids"])
+        for step in steps:
+            for field, id_key in (("heard_speech", "event_id"), ("witnessed_source", "id")):
+                if snippet := step.get(field):
+                    source = self.events.get(snippet.get(id_key))
+                    if source is None or not recipients.issubset(source["witnesses"]):
+                        del step[field]
 
     def speak(
         self,
@@ -732,6 +760,9 @@ class _ActionQueue:
                         confidence=0.35,
                         evidence_ids=[event_id],
                     )
+        if self.config.generalized:
+            _queued_reply_context(self.world, self.state, actor_id, target, step)
+            self.add_witnessed_context(step, event["payload"]["caused_by"])
         self.expression["steps"].append(step)
         row["step_id"] = event_id
 
@@ -780,6 +811,8 @@ class _ActionQueue:
                     self.derive_dialogue(event, seed=False)
         if stop == "queue_empty" and self.pending_limit_hit:
             stop = "pending_limit"
+        if self.config.generalized:
+            self.scope_shared_speech_sources()
         self.expression["micro_turns"] = self.micro_turns
         self.expression["action_queue"] = {
             "stop_reason": stop,

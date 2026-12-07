@@ -1337,6 +1337,21 @@ def _entity_additions(projected: dict, proposal: dict) -> dict:
         raise ProposalError(str(exc)) from exc
 
 
+def _queued_reply_context(
+    world: dict, state: dict, speaker_id: str, target_id: str, step: dict
+) -> None:
+    target = world["player"] if target_id == world["player"]["id"] else world["actors"][target_id]
+    step["pronouns"]["target_name"] = target["name"]
+    edge = (state.get("relationship_graph") or {}).get(f"{speaker_id}->{target_id}") or {}
+    if edge.get("tension", 0.0) >= 0.60 or edge.get("trust", 0.5) < 0.35:
+        hint = "Giữ ý và khoảng cách."
+    elif edge.get("familiarity", 0.0) >= 0.70 and edge.get("affinity", 0.0) >= 0.55:
+        hint = "Thân tình, tự nhiên."
+    else:
+        hint = "Điềm đạm, giữ chừng mực."
+    step["relationship_mood"] = hint
+
+
 def _build_reply_step(
     world: dict, state: dict, npc_id: str, option: dict, candidate: dict,
     d_meta: dict, step_id: str, *, memory_ranker: MemoryRanker | None = None,
@@ -1405,6 +1420,7 @@ def _build_reply_step(
         if recent:
             step["recent_dialogue"] = recent
     if queued:
+        _queued_reply_context(world, state, npc_id, addressee, step)
         step["_known_fact_ids"] = sorted(state["knowledge"][npc_id])
     if question := option.get("open_question"):
         state["open_questions"][npc_id][question["id"]] = {

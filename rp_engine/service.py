@@ -132,6 +132,8 @@ def _metrics(data: dict) -> dict:
         "provider",
         "model",
         "model_id",
+        "resolved_model",
+        "finish_reason",
         "route",
         "mode",
         "output_mode",
@@ -242,6 +244,47 @@ def public_session(data: dict) -> dict:
             for item in data.get("turn_history") or []
         ],
     }
+
+
+def _inspector_attempt(generation: dict | None) -> dict:
+    if generation is None:
+        return {}
+    view = {
+        "last_attempt": {
+            key: generation[key]
+            for key in ("id", "status", "stage", "api_calls", "retry_of", "retry_mode", "error")
+            if generation.get(key) is not None
+        }
+    }
+    plan = generation.get("plan")
+    expression = plan.get("expression") if isinstance(plan, dict) else None
+    if not isinstance(expression, dict):
+        return view
+    queue = expression.get("action_queue")
+    if isinstance(queue, dict):
+        view["last_queue"] = {
+            **{key: queue[key] for key in ("stop_reason", "expansions", "pending") if key in queue},
+            "micro_turns": [
+                {
+                    **{
+                        key: row[key]
+                        for key in (
+                            "id", "actor_id", "kind", "target_id", "location", "world_clock", "witnesses"
+                        )
+                        if key in row
+                    },
+                    "payload": {
+                        key: row[key] for key in ("caused_by", "outcome") if key in row
+                    },
+                }
+                for row in expression.get("micro_turns") or []
+            ],
+            "skipped": [
+                {key: row[key] for key in ("actor_id", "goal_id", "source_id", "reason") if key in row}
+                for row in queue.get("skipped") or []
+            ],
+        }
+    return view
 
 
 def public_inspector(data: dict, *, scope: str = "debug") -> dict:
@@ -400,6 +443,7 @@ def public_inspector(data: dict, *, scope: str = "debug") -> dict:
         "characters": characters,
         "last_decision": last_decision,
         "last_metrics": deepcopy((last_gen or {}).get("metrics") or {}) if scope == "debug" else {},
+        **(_inspector_attempt(last_gen) if scope == "debug" else {}),
     }
 
 

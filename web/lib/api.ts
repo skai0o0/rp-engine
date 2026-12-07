@@ -519,6 +519,78 @@ export type InspectorDecision = {
   reference_ids?: string[];
   applied_emotion_deltas: Record<string, number>;
 };
+export type InspectorStageMetrics = {
+  model?: string | null;
+  model_id?: string | null;
+  resolved_model?: string | null;
+  provider?: string | null;
+  latency_ms?: number | null;
+  elapsed_ms?: number | null;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_input_tokens?: number;
+  usage?: Record<string, number>;
+  cost?: number | null;
+  cost_usd?: number | null;
+};
+type InspectorDecisionQuestion = {
+  question_id: string;
+  kind: "noul" | "choice" | "score";
+  prompt?: string;
+  options?: { id: string; label: string }[];
+  levels?: { id: string; label: string }[];
+};
+type InspectorDecisionAnswer = {
+  probability_yes?: number;
+  probabilities?: Record<string, number> | null;
+  selected_id?: string | null;
+  value?: number | null;
+  confidence?: number | null;
+};
+export type InspectorDecisionBatch = {
+  actor_id: string;
+  revision: number;
+  source_id: string;
+  dependency_depth?: number;
+  elapsed_ms?: number;
+  status: "ok" | "failed";
+  candidate_sources?: Record<string, string>;
+  questions: InspectorDecisionQuestion[];
+  response?: InspectorStageMetrics & { answers: Record<string, InspectorDecisionAnswer> };
+  error?: { code: string; metrics?: InspectorStageMetrics };
+};
+export type InspectorDecisionMetrics = {
+  requests: number;
+  elapsed_ms?: number;
+  policy?: string;
+  reused_plan?: boolean;
+  batches?: InspectorDecisionBatch[];
+};
+export type InspectorQueue = {
+  stop_reason?: string;
+  expansions?: number;
+  pending?: number;
+  micro_turns: {
+    id: string;
+    actor_id: string;
+    kind: string;
+    target_id?: string;
+    location: string;
+    world_clock: number;
+    witnesses?: string[];
+    payload: { caused_by?: string; outcome?: string };
+  }[];
+  skipped?: { actor_id: string; goal_id: string; source_id: string; reason: string }[];
+};
+export type InspectorAttempt = {
+  id: string;
+  status: "committed" | "failed";
+  stage: string;
+  api_calls: number;
+  retry_of?: string | null;
+  retry_mode?: RetryMode;
+  error?: string | null;
+};
 export type InspectorData = {
   scope: VisibilityScope;
   world_id?: string;
@@ -544,14 +616,17 @@ export type InspectorData = {
   memory_summaries?: number;
   characters: InspectorCharacter[];
   last_decision: InspectorDecision[];
+  last_queue?: InspectorQueue;
+  last_attempt?: InspectorAttempt;
   last_metrics: {
     elapsed_ms?: number;
     lifecycle?: {
       stages: string[];
       hooks: { name: string; stage: string; action_id?: string; kind?: string; outcome?: string }[];
     };
-    cognition?: Record<string, unknown>;
-    expression?: Record<string, unknown>;
+    cognition?: InspectorStageMetrics;
+    expression?: InspectorStageMetrics;
+    decision_provider?: InspectorDecisionMetrics;
     knowledge?: LastKnowledge;
     budget?: {
       cognition_tokens_est?: number;

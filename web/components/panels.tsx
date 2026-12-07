@@ -42,6 +42,7 @@ import type {
 } from "../lib/api";
 import { scenarios, stageCopy, stageIndex, stages } from "../lib/copy";
 import { GameplayPluginsPanel } from "./gameplay-panel";
+import { InspectorDiagnostics } from "./inspector-diagnostics";
 import {
   CharacterPortrait,
   LocationMapPanel,
@@ -523,35 +524,6 @@ const statusLabels: Record<string, { label: string; tone: string }> = {
   busy: { label: "Đang bận", tone: "warm" },
   sleeping: { label: "Đang ngủ", tone: "neutral" },
 };
-
-function StageMetricsRow({ label, data }: { label: string; data: Record<string, unknown> }) {
-  const model =
-    typeof data.model === "string"
-      ? data.model
-      : typeof data.model_id === "string"
-        ? data.model_id
-        : "—";
-  const inTok = typeof data.input_tokens === "number" ? data.input_tokens : null;
-  const outTok = typeof data.output_tokens === "number" ? data.output_tokens : null;
-  const cached = typeof data.cached_input_tokens === "number" ? data.cached_input_tokens : null;
-  const latency = typeof data.latency_ms === "number" ? data.latency_ms : null;
-  const cost = typeof data.cost === "number" ? data.cost : null;
-  return (
-    <div className="stage-metric-card">
-      <div className="stage-metric-top">
-        <strong>{label}</strong>
-        <code>{model}</code>
-      </div>
-      <p className="helper">
-        {inTok !== null && `in ${inTok}`}
-        {outTok !== null && ` · out ${outTok}`}
-        {cached !== null && cached > 0 && ` · cache ${cached}`}
-        {latency !== null && ` · ${latency} ms`}
-        {cost !== null && ` · $${cost.toFixed(6)}`}
-      </p>
-    </div>
-  );
-}
 
 export function Inspector({
   session,
@@ -1785,9 +1757,10 @@ export function Inspector({
                   aria-labelledby="inspector-tab-decision"
                   className="inspector-stack"
                 >
+                  {inspectorScope === "debug" && <InspectorDiagnostics inspector={inspector} />}
                   {inspector.last_decision.length > 0 ? (
-                    inspector.last_decision.map((item) => (
-                      <article key={`${item.npc_id}:${item.intent}`} className="inspector-card">
+                    inspector.last_decision.map((item, index) => (
+                      <article key={`${item.npc_id}:${item.intent}:${index}`} className="inspector-card">
                         <div className="inspector-card-head">
                           <strong>
                             {item.npc_id} · {item.intent} → {item.target_id}
@@ -1849,12 +1822,6 @@ export function Inspector({
                       </details>
                     </div>
                   ) : null}
-                  {inspector.last_metrics.cognition && (
-                    <StageMetricsRow label="Cognition" data={inspector.last_metrics.cognition} />
-                  )}
-                  {inspector.last_metrics.expression && (
-                    <StageMetricsRow label="Expression" data={inspector.last_metrics.expression} />
-                  )}
                   {inspector.last_metrics.budget && (
                     <div className="stage-metric-card">
                       <div className="stage-metric-top">
