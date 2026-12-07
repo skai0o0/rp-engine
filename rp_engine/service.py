@@ -13,6 +13,7 @@ from unicodedata import normalize
 from pydantic import ValidationError
 
 from .acc import DEFAULT_ACC_LIMITS, cognition_acc_hash, compile_acc_stage, default_acc_config
+from .action_queue import ActionQueueConfig, run_action_queue
 from .budget import apply_cognition_budget, apply_expression_budget, compress_old_memories
 from .config import load_engine_config, policy_versions_summary
 from .contracts import (
@@ -22,6 +23,7 @@ from .contracts import (
     RetryRequest,
     TurnRequest,
 )
+from .decision_provider import DecisionProvider
 from .development import advance_development
 from .knowledge import get_knowledge_status
 from .lifecycle import APIBudgetGuard, EventBus, HookName, HookNotice, HookObservers, SemanticEvent
@@ -44,6 +46,7 @@ from .simulation import (
 )
 from .store import Store, StoreError
 from .world import (
+    can_reuse_reply_audiences,
     inventory_view,
     mock_proposal,
     plan_turn,
@@ -177,7 +180,8 @@ def _metrics(data: dict) -> dict:
 
 def _has_retryable_plan(plan: object) -> bool:
     if isinstance(plan, dict) and isinstance(plan.get("expression"), dict):
-        return bool(plan["expression"].get("steps"))
+        expression = plan["expression"]
+        return bool(expression.get("steps") or expression.get("micro_turns"))
     return bool(plan)
 
 
@@ -185,6 +189,9 @@ def public_generation(gen: dict | None) -> dict | None:
     if gen is None:
         return None
     terminal = gen["status"] in {"committed", "failed"}
+    metrics = dict(gen.get("metrics") or {})
+    if decision := metrics.get("decision_provider"):
+        metrics["decision_provider"] = {k: v for k, v in decision.items() if k != "batches"}
     return {
         "id": gen["id"],
         "status": gen["status"],
@@ -193,8 +200,8 @@ def public_generation(gen: dict | None) -> dict | None:
         "error": gen.get("error"),
         "can_retry": terminal and _has_retryable_plan(gen.get("plan")),
         "can_full_retry": terminal and gen.get("input_segments") is not None,
-        "elapsed_ms": (gen.get("metrics") or {}).get("elapsed_ms"),
-        "metrics": gen.get("metrics") or {},
+        "elapsed_ms": metrics.get("elapsed_ms"),
+        "metrics": metrics,
     }
 
 
@@ -480,10 +487,14 @@ def _check_unpermitted_fact_leaks(
         return
     permitted_fact_ids = {fact["id"] for fact in step.get("facts", [])}
     speaker_id = step.get("speaker_id")
-    known_by_speaker = set((state.get("knowledge") or {}).get(speaker_id, {}).keys())
+    if "_known_fact_ids" in step:
+        if not permitted_fact_ids.issubset(step["_known_fact_ids"]):
+            raise TurnError("writer_plan_mismatch")
+    else:
+        permitted_fact_ids.update((state.get("knowledge") or {}).get(speaker_id, {}))
     forbidden = set(step.get("forbidden_outcomes") or [])
     for fact_id, fact_cfg in (world.get("fact_catalog") or {}).items():
-        if fact_id in permitted_fact_ids or fact_id in known_by_speaker:
+        if fact_id in permitted_fact_ids:
             continue
         keywords = list(fact_cfg.get("leak_keywords") or [])
         if fact_id == "mother_hospitalized" and _HOSPITAL_RE.search(folded_text):
@@ -531,6 +542,9 @@ def render_batch(
     thoughts = list(
         private_thoughts if private_thoughts is not None else context.get("_private_thoughts") or []
     )
+    queue_rows = context.get("micro_turns") or []
+    queued_speech = {row["step_id"] for row in queue_rows if row.get("step_id")}
+    queue_messages = {}
     for step, msg in zip(steps, written.messages, strict=True):
         if msg.step_id != step["step_id"] or msg.speaker_id != step["speaker_id"]:
             raise TurnError("writer_plan_mismatch")
@@ -547,7 +561,21 @@ def render_batch(
                 normalize("NFC", term).casefold() in folded for term in terms
             )
             text = f"{msg.text}\n{disclosure}" if disclosure and not covered else msg.text
-            batch.append(_message(msg.speaker_id, step["speaker"], text, "npc"))
+            message = _message(msg.speaker_id, step["speaker"], text, "npc")
+            if msg.step_id in queued_speech:
+                queue_messages[msg.step_id] = message
+            else:
+                batch.append(message)
+    player_id = (world or {}).get("player", {}).get("id", "user")
+    for row in queue_rows:
+        if player_id not in row["witnesses"]:
+            continue
+        if row.get("step_id"):
+            if message := queue_messages.get(row["step_id"]):
+                batch.append({**message, "event_id": row["id"]})
+        else:
+            message = _message(row["actor_id"], row["speaker"], row["text"], "action")
+            batch.append({**message, "event_id": row["id"]})
     return batch
 
 
@@ -560,12 +588,16 @@ class TurnService:
         *,
         backend_for_turn: Callable[[], Backend] | None = None,
         hooks: HookObservers | None = None,
+        action_queue: ActionQueueConfig | None = None,
+        decision_provider: DecisionProvider | None = None,
     ):
         self.store = store
         self.backend = backend
         self.backend_for_turn = backend_for_turn
         self.deadline = deadline
         self.hooks = {name: tuple(observers) for name, observers in (hooks or {}).items()}
+        self.action_queue = action_queue
+        self.decision_provider = decision_provider
         self.tasks: dict[asyncio.Task, tuple[str, str]] = {}
         self._cancelled_gens: set[str] = set()
         self._private_thoughts: dict[str, list[str]] = {}
@@ -728,6 +760,7 @@ class TurnService:
         metrics: dict = {"lifecycle": lifecycle}
         budget_metrics: dict = {}
         phase = "TURN_START"
+        active_decision_provider = self.decision_provider
 
         def report(next_stage: str) -> None:
             nonlocal stage
@@ -744,6 +777,22 @@ class TurnService:
             phase = next_phase
             lifecycle["stages"].append(phase)
             report(next_stage or stage)
+
+        async def apply_queue(
+            state: dict, expression: dict, config: ActionQueueConfig | None, use_provider: bool
+        ) -> None:
+            if config is None:
+                return
+            if use_provider and active_decision_provider is None:
+                raise TurnError("decision_provider_unavailable")
+            await run_action_queue(
+                state,
+                expression,
+                config,
+                active_decision_provider if use_provider else None,
+                metrics.setdefault("decision_provider", {}),
+                lambda: report("decision"),
+            )
 
         def hook(name: HookName, action: dict | None = None) -> None:
             metadata = action or {}
@@ -795,6 +844,8 @@ class TurnService:
                         if retry_of and not is_edit
                         else "profile"
                     )
+                if active_decision_provider is None:
+                    active_decision_provider = getattr(backend, "decision_provider", None)
                 advance("TURN_START")
                 session_snap = self.store.session(session_id)
                 active_branch_id = session_snap["branch_id"]
@@ -824,6 +875,7 @@ class TurnService:
                         branch_id=active_branch_id,
                         memory_ranker=memory_ranker,
                         action_observer=hook,
+                        living_events=bool(self.action_queue and self.action_queue.generalized),
                     )
                     if cognitive_context["actors"] or cognitive_context.get("entity_requests"):
                         advance("BEFORE_COGNITION")
@@ -849,11 +901,22 @@ class TurnService:
                             "proposal": proposal,
                             "acc_cognition_hash": cognition_acc_hash(base.get("acc") or {}),
                             "prompt_versions": metrics.get("prompt_versions"),
+                            **(
+                                {
+                                    "action_queue_config": self.action_queue.model_dump(mode="json"),
+                                    "action_queue_uses_provider": active_decision_provider is not None,
+                                }
+                                if self.action_queue is not None else {}
+                            ),
                         },
                     )
                     advance("SIMULATION", "decision")
                     new_state, expression = plan_turn(
-                        projected, cognitive_context, proposal, memory_ranker=memory_ranker
+                        projected, cognitive_context, proposal, memory_ranker=memory_ranker,
+                        defer_dialogue=bool(self.action_queue and self.action_queue.generalized),
+                    )
+                    await apply_queue(
+                        new_state, expression, self.action_queue, active_decision_provider is not None
                     )
                     plan = {
                         "state": new_state,
@@ -867,6 +930,11 @@ class TurnService:
                     saved = self.store.generation(session_id, gen_id)
                     old_plan = source.get("plan") or {}
                     checkpoint = self.store.cognition_checkpoint(session_id, gen_id)
+                    queue_config = (checkpoint or {}).get("action_queue_config")
+                    retry_queue = (
+                        ActionQueueConfig.model_validate_json(json.dumps(queue_config))
+                        if queue_config else None
+                    )
                     effective_segments = saved.get("input_segments")
                     if checkpoint is None and (
                         not effective_segments or "proposal" not in old_plan
@@ -927,7 +995,15 @@ class TurnService:
                         decision_seed=eff_seed,
                         decision_temperature=decision_temperature,
                         memory_ranker=memory_ranker,
+                        defer_dialogue=bool(retry_queue and retry_queue.generalized),
                     )
+                    if retry_queue is not None:
+                        await apply_queue(
+                            new_state,
+                            expression,
+                            retry_queue,
+                            bool(checkpoint.get("action_queue_uses_provider")),
+                        )
                     if expression.get("decision_meta"):
                         metrics["decision"] = expression["decision_meta"]
                     plan = {
@@ -940,12 +1016,20 @@ class TurnService:
                     self.store.save_plan(session_id, gen_id, plan)
                 else:
                     plan = self.store.generation(session_id, gen_id).get("plan")
-                    if not plan:
+                    if not plan or not can_reuse_reply_audiences(
+                        base, plan["state"], plan["expression"]
+                    ):
+                        # Decision/full retries rebuild the plan from their original checkpoint.
                         raise TurnError("retry_unavailable")
 
                 advance("BEFORE_EXPRESSION")
                 # Only settled, scoped steps go to the writer.
                 expression = plan["expression"]
+                if "action_queue" in expression and "decision_provider" not in metrics:
+                    metrics["decision_provider"] = {
+                        "requests": 0, "sequential_rounds": 0, "causal_round_depth": 0,
+                        "elapsed_ms": 0.0, "batches": [], "reused_plan": True, "fallback_used": False,
+                    }
                 if kn := expression.get("knowledge"):
                     metrics["knowledge"] = {
                         k: v
@@ -973,13 +1057,27 @@ class TurnService:
                         {
                             k: deepcopy(v)
                             for k, v in step.items()
-                            if k not in {"disclosure", "disclosure_terms", "acc_context"}
+                            if k not in {"disclosure", "disclosure_terms", "acc_context", "_known_fact_ids"}
                         }
                         for step in expression["steps"]
                     ]
                 }
+                if expression.get("micro_turns"):
+                    writer_event_fields = {
+                        "id", "actor_id", "kind", "target_id", "caused_by", "outcome",
+                        "witnesses", "world_clock", "location", "text", "step_id",
+                    }
+                    raw_writer_context["ordered_micro_turns"] = [
+                        {key: value for key, value in row.items() if key in writer_event_fields}
+                        for row in expression["micro_turns"]
+                        if "user" in row["witnesses"]
+                    ]
                 compiled_exp = None
-                if acc_for_expression.get("enabled") and raw_writer_context["steps"]:
+                if (
+                    acc_for_expression.get("enabled")
+                    and raw_writer_context["steps"]
+                    and not expression.get("micro_turns")
+                ):
                     step_state = plan["state"]
                     step_world = world_for_state(step_state)
                     max_scan = int(
@@ -1094,7 +1192,10 @@ class TurnService:
                 world = world_for_state(committed_state)
                 ensure_simulation_state(world, committed_state)
                 commit_events = list(expression.get("commit_events") or [])
+                queue_event_ids = {row["id"] for row in expression.get("micro_turns") or []}
                 for step in expression["steps"]:
+                    if step["step_id"] in queue_event_ids:
+                        continue
                     speaker_id = step["speaker_id"]
                     commit_events.append(
                         {
@@ -1117,6 +1218,8 @@ class TurnService:
                     )
 
                 def reduce_npc_speech(event: SemanticEvent) -> None:
+                    if event.id in queue_event_ids:
+                        return
                     if text_spoken := npc_texts.get(event.id):
                         propagate_npc_beliefs(
                             world,

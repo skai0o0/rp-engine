@@ -58,21 +58,22 @@ Mở [Workbench](http://127.0.0.1:3000). SQLite nằm ở `.runtime/rp.sqlite3` 
 
 Mở **Creator Studio → Cấu hình Model**, chọn model **Cognition** và **Expression**, rồi bấm **Lưu cấu hình model**. Máy chủ kiểm tra cả hai ID theo danh sách của từng vai trò và lưu cặp ID vào SQLite tại `RP_DB_PATH`. Lựa chọn dùng chung cho mọi phiên trên máy chủ và được khôi phục khi khởi động lại với cùng cơ sở dữ liệu. `RP_COGNITION_MODEL` và `RP_EXPRESSION_MODEL` là cấu hình khởi tạo nếu cơ sở dữ liệu chưa có lựa chọn.
 
-Lượt mới dùng cặp model đang lưu tại thời điểm tiếp nhận. Lượt đang xử lý giữ cặp model đã chụp khi tiếp nhận. Thử lại dùng cấu hình hiện hành cho các chặng được chạy lại, còn kế hoạch và checkpoint được tái sử dụng theo chế độ retry. Khi model mới thiếu mức reasoning đặt trong môi trường, Cognition dùng `auto`. Chế độ `mock` ghi model đã chọn vào trace mô phỏng và chạy cục bộ. Chế độ `live` gửi ID đã chọn qua adapter OpenRouter và Google AI Studio tương ứng.
+Lượt mới dùng cặp model đang lưu tại thời điểm tiếp nhận. Lượt đang xử lý giữ cặp model đã chụp khi tiếp nhận. Thử lại dùng cấu hình hiện hành cho các chặng được chạy lại, còn kế hoạch và checkpoint được tái sử dụng theo chế độ retry. Khi model mới thiếu mức reasoning đặt trong môi trường, Cognition dùng `auto`. Chế độ `mock` ghi model đã chọn vào trace mô phỏng và chạy cục bộ. Chế độ `live` dùng OpenRouter cho cả hai chặng theo mặc định.
 
-`GET` và `POST /api/v1/models/profiles` yêu cầu mức `author` trở lên theo `RP_MAX_CLIENT_SCOPE` và đi qua proxy cùng origin. `POST` nhận `cognition_model` và `expression_model`. Hai khóa API được đọc từ môi trường backend. Trình duyệt chỉ nhận trạng thái khóa đã được cấu hình hay chưa.
+`GET` và `POST /api/v1/models/profiles` yêu cầu mức `author` trở lên theo `RP_MAX_CLIENT_SCOPE` và đi qua proxy cùng origin. `POST` nhận `cognition_model`, `decision_model` và `expression_model`. Client cũ bỏ trường Decision sẽ giữ lựa chọn đã lưu. Trình duyệt nhận tên adapter và trạng thái cấu hình khóa từ backend.
 
 ## Chạy với model thật (opt-in, có thể tính phí)
 
 ```bash
 .venv/bin/python -m pip install -e '.[live,test]'
 cp .env.example .env
-# Sửa .env: đặt RP_MODE=live và nhập key project cho cả hai provider.
+# Sửa .env để đặt RP_MODE=live và OPENROUTER_API_KEY.
 .venv/bin/python -m uvicorn rp_engine.api:app --host 127.0.0.1 --port 8000 --env-file .env
 ```
 
 - **Cognition:** `RP_COGNITION_MODEL=z-ai/glm-5.3-flash` là cấu hình thử đầu tiên. Có thể đổi sang `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `deepseek/deepseek-v4.1-flash-1017`; `RP_COGNITION_ROUTE` có thể pin một route OpenRouter.
-- **Writer:** `RP_EXPRESSION_MODEL=gemma-4-31b-it` (mặc định) hoặc `gemma-4-26b-a4b-it`.
+- **Decision** dùng `RP_DECISION_MODEL=typesafe/jev-1.14` mặc định hoặc `cloudflare/clef-flash`. Action Queue gom câu hỏi theo cùng NPC và perception snapshot. Decision được đếm riêng khỏi hai chặng sinh văn bản. `RP_DECISION_TIMEOUT_SECONDS` và `RP_MAX_DECISION_REQUESTS` mặc định đều là 8.
+- **Writer** dùng `RP_EXPRESSION_MODEL=google/gemma-4-31b-it` mặc định hoặc `google/gemma-4-26b-a4b-it`. ID Gemma cũ vẫn hợp lệ cho cấu hình và save. Thí nghiệm trực tiếp dùng `RP_EXPRESSION_PROVIDER=google_ai_studio` và khóa dành riêng cho nhánh đó.
 - **Reasoning:** `RP_COGNITION_REASONING=auto` để provider tự chọn. GLM-5.3-Flash hỗ trợ `low`, `medium`, `high` (khuyến nghị `medium` ở chế độ live để giới hạn độ trễ suy luận; OpenRouter từ chối `off`). GPT-OSS cho phép `low`, `medium`, `high`; DeepSeek cho phép `off`.
 - **Output:** `RP_COGNITION_OUTPUT=json` / `RP_EXPRESSION_OUTPUT=json` mặc định. `RP_PROVIDER_TIMEOUT_SECONDS` mặc định 30 giây (khuyến nghị 35 giây khi live); `RP_GENERATION_DEADLINE` mặc định 65 giây toàn lượt.
 
@@ -124,6 +125,8 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download('Xen
 ```
 
 Nếu thiếu SDK hoặc trọng số, backend dùng vector hash cục bộ 256 chiều. Chọn `RP_EMBEDDING_MODE=local` để dùng profile hash trực tiếp. `GET /api/v1/config/policies` hiển thị profile yêu cầu, profile phát hiện được và lý do fallback. `metrics.memory_retrieval` trong kết quả generation ghi provider, model, số chiều và đường đọc hoặc đồng bộ thực tế.
+
+`RP_EMBEDDING_MODE=google` chỉ dùng cho thí nghiệm adapter trực tiếp và cần khóa Google riêng. Cấu hình chuẩn giữ embedding cục bộ trong khi các vai trò inference từ xa dùng gateway OpenRouter.
 
 Index được tạo hoặc đồng bộ khi một NPC truy xuất ký ức từ checkpoint. Snapshot vẫn là dữ liệu gốc cho fork, retry, import và database cũ. Index giữ mỗi corpus theo nhánh/NPC, tái sử dụng qua restart và cập nhật khi có thay đổi nội dung, quyền đọc hoặc profile embedding.
 

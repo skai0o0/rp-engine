@@ -65,9 +65,27 @@ COGNITION_REASONING = {
     "deepseek/deepseek-v4.1-flash-1017": {"off"},
 }
 EXPRESSION_MODELS = ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
+DECISION_MODELS = ("typesafe/jev-1.14", "cloudflare/clef-flash")
+_PROVIDER_KEYS = {"openrouter": "OPENROUTER_API_KEY", "google_ai_studio": "GOOGLE_AI_STUDIO_API_KEY"}
 _OPENROUTER_URL = "https://openrouter.ai/api/v1"
 _GOOGLE_URL = "https://generativelanguage.googleapis.com"
 _CORE_PROMPTS_DIR = Path(__file__).with_name("data") / "prompts" / "core"
+
+
+def provider_key(provider: str) -> str:
+    return os.environ.get(_PROVIDER_KEYS[provider], "").strip()
+
+
+def expression_selection(model: str) -> str:
+    # Older saves and clients use bare Gemma IDs.
+    return model.removeprefix("google/")
+
+
+def configured_decision_model() -> str:
+    model = os.environ.get("RP_DECISION_MODEL", DECISION_MODELS[0]).strip()
+    if model not in DECISION_MODELS:
+        raise ProviderError("provider_config")
+    return model
 
 
 @cache
@@ -229,6 +247,19 @@ class HostedProvider:
     _google_key: str = field(repr=False)
     _openrouter_transport: httpx.AsyncBaseTransport | None = field(repr=False)
     _google_transport: httpx.AsyncBaseTransport | None = field(repr=False)
+    decision_model: str = DECISION_MODELS[0]
+    _decision_transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+
+    @property
+    def decision_provider(self):
+        from .openrouter_decisions import OpenRouterDecisionProvider
+
+        return OpenRouterDecisionProvider(
+            model=self.decision_model,
+            api_key=self._openrouter_key,
+            timeout=self.timeout,
+            transport=self._decision_transport,
+        )
 
     def pin_prompts(self, saved: dict[str, str] | None) -> tuple[HostedProvider, dict[str, str]]:
         cognition = self.cognition
@@ -312,6 +343,8 @@ class HostedProvider:
         if profile.route:
             routing["only"] = [profile.route]
         extra_body: dict = {"provider": routing}
+        model = f"google/{profile.model}" if stage is _EXPRESSION else profile.model
+        metrics["model"] = model
         thinking_active = profile.reasoning not in ("auto", "off") or (
             profile.model.startswith("deepseek/") and profile.reasoning != "off"
         )
@@ -347,7 +380,7 @@ class HostedProvider:
         ):
             try:
                 response = await client.chat.completions.create(
-                    model=profile.model,
+                    model=model,
                     messages=[
                         {
                             "role": "system",
@@ -548,9 +581,16 @@ def _optional_temperature(name: str) -> float | None:
 def configured_model_profiles() -> tuple[ModelProfile, ModelProfile]:
     """Read server defaults without contacting a provider or loading credentials."""
     cognition = os.environ.get("RP_COGNITION_MODEL", COGNITION_MODELS[0]).strip()
-    expression = os.environ.get("RP_EXPRESSION_MODEL", EXPRESSION_MODELS[0]).strip()
+    expression = expression_selection(
+        os.environ.get("RP_EXPRESSION_MODEL", EXPRESSION_MODELS[0]).strip()
+    )
+    expression_provider = os.environ.get("RP_EXPRESSION_PROVIDER", "openrouter").strip()
     route = os.environ.get("RP_COGNITION_ROUTE", "").strip() or None
-    if cognition not in COGNITION_MODELS or expression not in EXPRESSION_MODELS:
+    if (
+        cognition not in COGNITION_MODELS
+        or expression not in EXPRESSION_MODELS
+        or expression_provider not in _PROVIDER_KEYS
+    ):
         raise ProviderError("provider_config")
     if route is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}", route):
         raise ProviderError("provider_config")
@@ -568,7 +608,7 @@ def configured_model_profiles() -> tuple[ModelProfile, ModelProfile]:
             os.environ.get("RP_COGNITION_PROMPT_VERSION", "v1").strip(),
         ),
         ModelProfile(
-            "google_ai_studio",
+            expression_provider,
             expression,
             _output_mode("RP_EXPRESSION_OUTPUT"),
             temperature=_optional_temperature("RP_EXPRESSION_TEMPERATURE"),
@@ -578,12 +618,13 @@ def configured_model_profiles() -> tuple[ModelProfile, ModelProfile]:
 
 
 def active_model_profiles(
-    defaults: tuple[ModelProfile, ModelProfile], selection: tuple[str, str] | None
+    defaults: tuple[ModelProfile, ModelProfile], selection: tuple[str, str, str | None] | None
 ) -> tuple[ModelProfile, ModelProfile]:
     if selection is None:
         return defaults
     cognition, expression = defaults
-    cognition_id, expression_id = selection
+    cognition_id, expression_id = selection[:2]
+    expression_id = expression_selection(expression_id)
     # A saved model may disappear from an allowlist after a software update.
     if cognition_id in COGNITION_MODELS:
         reasoning = (
@@ -602,6 +643,7 @@ def build_provider(
     *,
     openrouter_transport: httpx.AsyncBaseTransport | None = None,
     google_transport: httpx.AsyncBaseTransport | None = None,
+    decision_transport: httpx.AsyncBaseTransport | None = None,
 ) -> HostedProvider:
     """Build live profiles from backend configuration; this does not contact any API."""
     if mode not in (None, "live", "hosted"):
@@ -615,12 +657,14 @@ def build_provider(
     if not math.isfinite(timeout) or not 0 < timeout <= 3600:
         raise ProviderError("provider_config")
 
-    openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    google_key = os.environ.get("GOOGLE_AI_STUDIO_API_KEY", "").strip()
-    if not openrouter_key or not google_key:
+    openrouter_key = provider_key("openrouter")
+    google_key = (
+        provider_key("google_ai_studio") if expression_profile.provider == "google_ai_studio" else ""
+    )
+    if not openrouter_key or (expression_profile.provider == "google_ai_studio" and not google_key):
         raise ProviderError("provider_missing_credentials")
     route = cognition_profile.route
-    if route and (openrouter_key in route or google_key in route):
+    if route and (openrouter_key in route or (google_key and google_key in route)):
         raise ProviderError("provider_config")
     return HostedProvider(
         cognition_profile,
@@ -630,4 +674,6 @@ def build_provider(
         google_key,
         openrouter_transport,
         google_transport,
+        configured_decision_model(),
+        decision_transport,
     )

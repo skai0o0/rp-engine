@@ -171,7 +171,9 @@ def main():
                 from dotenv import load_dotenv
 
                 load_dotenv(env_file, override=False)
-            keys = ("OPENROUTER_API_KEY", "GOOGLE_AI_STUDIO_API_KEY")
+            keys = ["OPENROUTER_API_KEY"]
+            if os.getenv("RP_EXPRESSION_PROVIDER") == "google_ai_studio":
+                keys.append("GOOGLE_AI_STUDIO_API_KEY")
             if absent := [key for key in keys if not os.getenv(key, "").strip()]:
                 parser.exit(2, "Missing backend credentials: " + ", ".join(absent) + "\n")
         os.environ.setdefault("HF_HUB_OFFLINE", "1")

@@ -39,11 +39,13 @@ from .knowledge import (
 )
 from .lifecycle import ActionObserver
 from .living import (
+    LivingEventObserver,
     advance_living_world,
     advance_narrative,
     attend_event,
     ensure_living_state,
     interrupt_actor_activity,
+    refresh_actor_attention,
     refresh_attention,
     resume_paused_activities,
     set_speaker_cooldown,
@@ -166,12 +168,15 @@ def _perceive(
     target: str | None,
     event_id: str,
     volume: str = "normal",
+    emitter_id: str | None = None,
 ) -> list[tuple[str, bool]]:
     """Return [(npc_id, audible_adjacent)] allowed to perceive this event."""
     positions = state["positions"]
     actor_status = state.get("actor_status") or {}
     receivers: list[tuple[str, bool]] = []
     for npc_id in world["actors"]:
+        if npc_id == emitter_id:
+            continue
         loc = positions[npc_id]
         status = actor_status.get(npc_id, "awake")
         if loc == speaker_loc:
@@ -200,6 +205,56 @@ def _perceive(
         ):
             receivers.append((npc_id, True))
     return receivers
+
+
+def _npc_reply_audience(
+    world: dict, state: dict, speaker_id: str, addressee: str, step_id: str
+) -> list[str]:
+    user = world["player"]["id"]
+    speaker_loc = state["positions"][speaker_id]
+    if speaker_loc != state["positions"][user]:
+        # Preserve the direct-to-player channel of an admitted adjacent response.
+        return [user]
+    receivers = _perceive(
+        world,
+        state,
+        speaker_loc,
+        kind="say",
+        target=addressee,
+        event_id=step_id,
+        emitter_id=speaker_id,
+    )
+    return [user, *(npc_id for npc_id, _ in receivers)]
+
+
+def can_reuse_reply_audiences(base: dict, state: dict, expression: dict) -> bool:
+    """Check a legacy plan before reusing its already-reduced state."""
+    if expression.get("reply_perception_version") == 1 or not expression["steps"]:
+        return True
+    world = world_for_state(state)
+    user = world["player"]["id"]
+    # Normal speech only mutates attention. Keep those writes out of the saved plan.
+    check_state = {**state, "attention": deepcopy(state.get("attention") or {})}
+    for step in expression["steps"]:
+        addressee = (step.get("pronouns") or {}).get("target_id", user)
+        saved_audience = set(step.get("audience_ids") or [])
+        try:
+            allowed = _npc_reply_audience(
+                world, check_state, step["speaker_id"], addressee, step["step_id"]
+            )
+        except KeyError:
+            # Incomplete perception data cannot establish a legacy plan's authority.
+            return False
+        if not saved_audience.issubset(allowed):
+            return False
+        if step.get("disclosure") and addressee not in saved_audience:
+            # A legacy step does not record whether it resolved a question. Reuse only
+            # when there is no question delta to attribute to this unheard disclosure.
+            previous_questions = (base.get("open_questions") or {}).get(addressee) or {}
+            planned_questions = (state.get("open_questions") or {}).get(addressee) or {}
+            if planned_questions != previous_questions:
+                return False
+    return True
 
 
 def room_items_view(world: dict, state: dict) -> list[dict]:
@@ -290,7 +345,9 @@ def _record_fact(
         )
 
 
-def _apply_schedule(world: dict, state: dict, previous_seconds: int) -> None:
+def _apply_schedule(
+    world: dict, state: dict, previous_seconds: int, observe: LivingEventObserver | None = None
+) -> None:
     # Autonomous fixture routes happen at the turn boundary, after all speech.
     for entry in world.get("schedule") or []:
         actor = entry["npc_id"]
@@ -303,6 +360,10 @@ def _apply_schedule(world: dict, state: dict, previous_seconds: int) -> None:
             if _passage(world, state, source, destination) != "open":
                 break
             state["positions"][actor] = destination
+            if observe:
+                observe(
+                    "living_move", actor, {"from_location": source, "target_id": destination}
+                )
 
 
 def _normalize_preset_text(text: str) -> str:
@@ -316,6 +377,7 @@ def project_turn(
     branch_id: str | None = None,
     memory_ranker: MemoryRanker | None = None,
     action_observer: ActionObserver | None = None,
+    living_events: bool = False,
 ) -> tuple[dict, dict]:
     """Run local actions in order, then scope actual events to each eligible NPC.
 
@@ -699,6 +761,7 @@ def project_turn(
                     "text": text,
                     "witnesses": list(witnesses),
                     "location": here,
+                    **({"event_id": event_id} if living_events else {}),
                     **({"modality": modality} if modality else {}),
                 }
             )
@@ -821,10 +884,44 @@ def project_turn(
             ev_witnesses = perceiving
         elif kind == "invite" and isinstance(target, str) and target in world["actors"]:
             ev_witnesses = list(dict.fromkeys([user, target, *_present(world, next_state)]))
+        elif living_events and event.get("outcome") == "ok":
+            ev_witnesses = [
+                npc_id
+                for npc_id, _ in _perceive(
+                    world, next_state, positions[user], kind="emote", target=None, event_id=event_id
+                )
+            ]
         complete_action(event, target, ev_witnesses)
 
-    _apply_schedule(world, next_state, state["clock_seconds"])
-    advance_living_world(world, next_state, state["clock_seconds"])
+    living_count = 0
+
+    def observe_living(kind: str, actor_id: str, payload: dict) -> None:
+        nonlocal living_count
+        living_count += 1
+        event_id = f"l{next_state['turn']}.{living_count}"
+        location = positions[actor_id]
+        if kind != "living_move":
+            refresh_actor_attention(next_state, actor_id)
+        listeners = _perceive(
+            world, next_state, location, kind="emote", target=None,
+            event_id=event_id, emitter_id=actor_id,
+        )
+        witnesses = [actor_id, *(npc_id for npc_id, _ in listeners)]
+        if positions[user] == location:
+            witnesses.append(user)
+            if kind == "living_move":
+                name = world["actors"][actor_id]["name"]
+                system(f"{name} đến {world['locations'][location]['name']}.")
+        commit_events.append({
+            "id": event_id, "kind": kind, "actor_id": actor_id, "location": location,
+            "turn": next_state["turn"], "world_clock": next_state["clock_seconds"],
+            "payload": {"channel": "action", "modality": "performed", "outcome": "ok", **payload},
+            "witnesses": witnesses,
+        })
+
+    living_observer = observe_living if living_events else None
+    _apply_schedule(world, next_state, state["clock_seconds"], observe=living_observer)
+    advance_living_world(world, next_state, state["clock_seconds"], observe=living_observer)
     addressed_npcs = {
         npc_id for npc_id, evs in evidence.items() if any(ev.get("direct") for ev in evs)
     }
@@ -1240,6 +1337,112 @@ def _entity_additions(projected: dict, proposal: dict) -> dict:
         raise ProposalError(str(exc)) from exc
 
 
+def _build_reply_step(
+    world: dict, state: dict, npc_id: str, option: dict, candidate: dict,
+    d_meta: dict, step_id: str, *, memory_ranker: MemoryRanker | None = None,
+    queued: bool = False,
+) -> dict:
+    actor = developed_actor(world, state, npc_id)
+    intent = option["intent"]
+    allow_multi_intent = bool(
+        (load_policy("decision_rules").get("social_arbiter") or {}).get(
+            "allow_multi_intent_blending", True
+        )
+    )
+    genre_style = genre_style_hint(state.get("genre"))
+    user = world["player"]["id"]
+    present = _present(world, state)
+    if option.get("is_preset", True):
+        addressee = option.get("address", user)
+    else:
+        raw_target = candidate.get("target_id", user)
+        addressee = (
+            raw_target
+            if raw_target == user or (raw_target in present and raw_target != npc_id)
+            else user
+        )
+    self_term, other_term = actor["pronouns"].get(addressee, actor["pronouns"]["default"])
+    audience = _npc_reply_audience(world, state, npc_id, addressee, step_id)
+    fact_ids = option.get("fact_ids", [])
+    step = {
+        "step_id": step_id,
+        "speaker_id": npc_id,
+        "speaker": actor["name"],
+        "intent": intent,
+        "genre": state.get("genre", "slice_of_life"),
+        "genre_style": genre_style,
+        "voice": actor["voice"],
+        "audience_ids": audience,
+        "pronouns": {"target_id": addressee, "self_term": self_term, "other_term": other_term},
+        "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
+    }
+    sec_intent = candidate.get("secondary_intent", "none")
+    if allow_multi_intent and sec_intent in _INTENTS and sec_intent != intent:
+        step["secondary_intent"] = sec_intent
+    for key in ("cue", "heard_speech"):
+        if key in option:
+            step[key] = deepcopy(option[key])
+    forbidden = list(option.get("forbidden_outcomes") or [])
+    for outcome in d_meta["extra_forbidden"]:
+        if outcome not in forbidden:
+            forbidden.append(outcome)
+    if forbidden:
+        step["forbidden_outcomes"] = forbidden
+    if not queued and not option.get("is_preset", True):
+        if cue := str(candidate.get("cue", "")).strip()[:240]:
+            step["cue"] = cue
+        step["relationship_mood"] = relationship_mood(state["relationships"][npc_id])
+        query_text = (option.get("heard_speech") or {}).get("text", "")
+        step_memories = [
+            mem["content"]
+            for mem in retrieve_memories(
+                world, state, npc_id, query_text, limit=3, recent_limit=1, ranker=memory_ranker
+            )
+        ]
+        if step_memories:
+            step["memories"] = step_memories
+        recent = recent_witnessed_dialogue(state, npc_id, limit=4)
+        if recent:
+            step["recent_dialogue"] = recent
+    if queued:
+        step["_known_fact_ids"] = sorted(state["knowledge"][npc_id])
+    if question := option.get("open_question"):
+        state["open_questions"][npc_id][question["id"]] = {
+            "text": question["text"],
+            "status": "open",
+        }
+    if disclosure := option.get("disclosure"):
+        step["disclosure"] = disclosure
+        if terms := option.get("disclosure_terms"):
+            step["disclosure_terms"] = list(terms)
+        for fact_id in fact_ids:
+            for listener in audience:
+                state["knowledge"][listener].setdefault(
+                    fact_id,
+                    {
+                        "source_id": step_id,
+                        "speaker_id": npc_id,
+                        "acquisition": "heard_directly",
+                        "confidence": 0.95,
+                    },
+                )
+        if memory_id := option.get("remember_as"):
+            state["memories"].setdefault(
+                memory_id, {"source_id": step_id, "witnesses": [*audience, npc_id]}
+            )
+        if addressee in audience and (question_id := option.get("resolve_question")):
+            questions = state["open_questions"][addressee]
+            questions[question_id]["status"] = "resolved"
+            followup = option["followup_question"]
+            questions[followup["id"]] = {"text": followup["text"], "status": "open"}
+    if not option.get("directly_addressed", True):
+        cooldown_s = int(
+            (load_engine_config().get("decision") or {}).get("speaker_cooldown_seconds", 30)
+        )
+        set_speaker_cooldown(state, npc_id, cooldown_s)
+    return step
+
+
 def plan_turn(
     projected: dict,
     context: dict,
@@ -1249,6 +1452,7 @@ def plan_turn(
     decision_seed: int | None = None,
     decision_temperature: float | None = None,
     memory_ranker: MemoryRanker | None = None,
+    defer_dialogue: bool = False,
 ) -> tuple[dict, dict]:
     """Validate the proposal against S1 authority; determine prospective S2.
 
@@ -1329,119 +1533,28 @@ def plan_turn(
             reranked.append((npc_id, option, candidate))
         selected = reranked
 
-    arbitrated, decision_trace = arbitrate_speakers(
-        world,
-        state,
-        selected,
-        actor_memory_ids=turn.get("memory_ids") or {},
-        actor_reference_ids=turn_knowledge.get("per_actor_reference_ids"),
-    )
-    post_appraisals = dict(turn_knowledge.get("post_appraisals") or {})
-    allow_multi_intent = bool(
-        (load_policy("decision_rules").get("social_arbiter") or {}).get(
-            "allow_multi_intent_blending", True
+    if defer_dialogue:
+        arbitrated, decision_trace = [], []
+    else:
+        arbitrated, decision_trace = arbitrate_speakers(
+            world,
+            state,
+            selected,
+            actor_memory_ids=turn.get("memory_ids") or {},
+            actor_reference_ids=turn_knowledge.get("per_actor_reference_ids"),
         )
-    )
-    genre_style = genre_style_hint(state.get("genre"))
+    post_appraisals = dict(turn_knowledge.get("post_appraisals") or {})
     user = world["player"]["id"]
-    present = _present(world, state)
     steps = []
     for npc_id, option, candidate, d_meta in arbitrated:
         actor = developed_actor(world, state, npc_id)
-        intent = option["intent"]
         post_appraisals[npc_id] = reduce_post_cognition_appraisal(
             actor, state, candidate, state.get("genre")
         )
-        audience = [user, *(actor_id for actor_id in present if actor_id != npc_id)]
-        if npc_id not in present:  # an adjacent refusal or shout response targets user directly
-            audience = [user]
-        if option.get("is_preset", True):
-            addressee = option.get("address", user)
-        else:
-            raw_target = candidate.get("target_id", user)
-            addressee = (
-                raw_target
-                if raw_target == user or (raw_target in present and raw_target != npc_id)
-                else user
-            )
-        self_term, other_term = actor["pronouns"].get(addressee, actor["pronouns"]["default"])
-        step_id = f"s{state['turn']}.{len(steps) + 1}"
-        fact_ids = option.get("fact_ids", [])
-        step = {
-            "step_id": step_id,
-            "speaker_id": npc_id,
-            "speaker": actor["name"],
-            "intent": intent,
-            "genre": state.get("genre", "slice_of_life"),
-            "genre_style": genre_style,
-            "voice": actor["voice"],
-            "audience_ids": audience,
-            "pronouns": {"target_id": addressee, "self_term": self_term, "other_term": other_term},
-            "facts": [_fact_view(world, fact_id) for fact_id in fact_ids],
-        }
-        sec_intent = candidate.get("secondary_intent", "none")
-        if allow_multi_intent and sec_intent in _INTENTS and sec_intent != intent:
-            step["secondary_intent"] = sec_intent
-        for key in ("cue", "heard_speech"):
-            if key in option:
-                step[key] = deepcopy(option[key])
-        forbidden = list(option.get("forbidden_outcomes") or [])
-        for outcome in d_meta["extra_forbidden"]:
-            if outcome not in forbidden:
-                forbidden.append(outcome)
-        if forbidden:
-            step["forbidden_outcomes"] = forbidden
-        if not option.get("is_preset", True):
-            if cue := str(candidate.get("cue", "")).strip()[:240]:
-                step["cue"] = cue
-            step["relationship_mood"] = relationship_mood(state["relationships"][npc_id])
-            query_text = (option.get("heard_speech") or {}).get("text", "")
-            step_memories = [
-                mem["content"]
-                for mem in retrieve_memories(
-                    world, state, npc_id, query_text, limit=3, recent_limit=1, ranker=memory_ranker
-                )
-            ]
-            if step_memories:
-                step["memories"] = step_memories
-            recent = recent_witnessed_dialogue(state, npc_id, limit=4)
-            if recent:
-                step["recent_dialogue"] = recent
-        if question := option.get("open_question"):
-            state["open_questions"][npc_id][question["id"]] = {
-                "text": question["text"],
-                "status": "open",
-            }
-        if disclosure := option.get("disclosure"):
-            step["disclosure"] = disclosure
-            if terms := option.get("disclosure_terms"):
-                step["disclosure_terms"] = list(terms)
-            for fact_id in fact_ids:
-                for listener in audience:
-                    state["knowledge"][listener].setdefault(
-                        fact_id,
-                        {
-                            "source_id": step_id,
-                            "speaker_id": npc_id,
-                            "acquisition": "heard_directly",
-                            "confidence": 0.95,
-                        },
-                    )
-            if memory_id := option.get("remember_as"):
-                state["memories"].setdefault(
-                    memory_id, {"source_id": step_id, "witnesses": [*audience, npc_id]}
-                )
-            if question_id := option.get("resolve_question"):
-                questions = state["open_questions"][addressee]
-                questions[question_id]["status"] = "resolved"
-                followup = option["followup_question"]
-                questions[followup["id"]] = {"text": followup["text"], "status": "open"}
-        if not option.get("directly_addressed", True):
-            cooldown_s = int(
-                (load_engine_config().get("decision") or {}).get("speaker_cooldown_seconds", 30)
-            )
-            set_speaker_cooldown(state, npc_id, cooldown_s)
-        steps.append(step)
+        steps.append(_build_reply_step(
+            world, state, npc_id, option, candidate, d_meta,
+            f"s{state['turn']}.{len(steps) + 1}", memory_ranker=memory_ranker,
+        ))
     if post_appraisals:
         turn_knowledge["post_appraisals"] = post_appraisals
     update_goals(world, state)
@@ -1467,6 +1580,7 @@ def plan_turn(
         })
     return state, {
         "steps": steps,
+        "reply_perception_version": 1,
         "transcript": transcript,
         "trace": decision_trace,
         "user_entries": deepcopy(turn.get("user_entries", [])),
@@ -1475,4 +1589,5 @@ def plan_turn(
         "decision_meta": decision_meta,
         "knowledge": turn_knowledge,
         "acc_cognition": deepcopy(turn.get("acc_cognition") or {}),
+        **({"queue_candidates": selected} if defer_dialogue else {}),
     }

@@ -1,0 +1,66 @@
+id: reading_room_live
+name: Buổi trực phòng đọc
+clock_seconds: 55800
+default_genre: slice_of_life
+locations:
+  reading_room: {name: Phòng đọc tầng hai}
+  archive: {name: Kho lưu trữ}
+doors:
+  archive_door: {name: Cửa kho}
+edges:
+  - {ends: [reading_room, archive], door_id: archive_door}
+scenarios:
+  afternoon_shift:
+    label: Ca trực trước giờ bàn giao
+    doors: {archive_door: closed}
+items:
+  sign_in_clipboard:
+    name: Bảng kê bàn giao
+    location: reading_room
+positions: {user: reading_room, an: reading_room, dao: reading_room, vy: archive}
+actors:
+  an:
+    name: An
+    initial_status: awake
+    initial_activity: Rà soát bàn giao
+    soul: Sinh viên phụ trách ca trực, đang thu xếp để nhóm bàn giao đúng giờ.
+    voice: Bình tĩnh và thực tế, chỉ xác nhận điều mình biết.
+    pronouns: {default: [mình, bạn]}
+    personality: {autonomy: 0.8, talkativeness: 0.55, patience: 0.75}
+    initial_goals:
+      - id: ventilate_archive
+        text: Mở cửa kho để các bạn chuẩn bị thu dọn trước khi bàn giao.
+        status: active
+        priority: 0.8
+        action: {kind: open, target_id: archive_door}
+  dao:
+    name: Đào
+    initial_status: awake
+    initial_activity: Kiểm tra đồ trên bàn
+    soul: Tình nguyện viên phụ trách bảng kê và muốn tránh để sót vật dụng.
+    voice: Ngắn gọn, hay hỏi lại khi một việc còn mơ hồ.
+    pronouns: {default: [mình, bạn]}
+    personality: {autonomy: 0.8, talkativeness: 0.5, patience: 0.55}
+    initial_goals:
+      - id: keep_register
+        text: Cầm bảng kê để kiểm đồ khi việc chuẩn bị kho bắt đầu.
+        status: active
+        priority: 0.7
+        action: {kind: take, target_id: sign_in_clipboard}
+        trigger: {kind: open, target_id: archive_door}
+  vy:
+    name: Vy
+    initial_status: awake
+    initial_activity: Kiểm kê giá sách trong kho
+    soul: Sinh viên phụ trách kho, thích hỏi cho rõ trước khi xác nhận đã xong việc.
+    voice: Điềm tĩnh và dè dặt với thông tin mình chưa tận mắt thấy.
+    pronouns: {default: [mình, bạn]}
+    personality: {autonomy: 0.65, talkativeness: 0.4, patience: 0.8}
+activities:
+  - id: archive_handover
+    npc_id: vy
+    at: 55840
+    activity: Kiểm tra khu vực bàn giao
+    route: [archive, reading_room]
+    duration_s: 480
+reactions: []

@@ -9,7 +9,7 @@ Tài liệu này lưu lại **12 quyết định kiến trúc đã chốt** cho 
 | Mã | Chủ đề | Quyết định đã chốt | Trạng thái |
 |---|---|---|---|
 | **ADR-001** | Chiến lược triển khai & MVP | **Vertical Slice First (`Milestone V0.1`)** trước khi đắp Phase 4–6 | Đã chốt |
-| **ADR-002** | Kết nối LLM Provider & Model Profiles | **OpenRouter Cognition** (GLM ưu tiên cao) + **Google AI Studio Expression** (Gemma 4 31B IT mặc định, 26B A4B IT tùy chọn) + `MockAdapter` | Đã chốt |
+| **ADR-002** | Kết nối inference và Model Profiles | **OpenRouter** cho Cognition, Expression và pilot Decision. Google AI Studio chỉ dùng khi thí nghiệm bật riêng. | Cập nhật 07/12/2026 |
 | **ADR-003** | Tài nguyên Local ML & Runtime | **`Python 3.11+`**, **`multilingual-e5-small` ONNX INT8** (hoặc Google Embedding API), hoãn Local NLI nặng | Đã chốt |
 | **ADR-004** | Lưu trữ Branching & Rollback | **Copy-on-Fork** trong cùng SQLite ACID transaction | Đã chốt |
 | **ADR-005** | Schema Thế giới & Nhân vật | **Native Schema thiết kế riêng** cho `Roleplay Harness V1` (bỏ legacy importer khỏi lõi V1) | Đã chốt |
@@ -33,6 +33,8 @@ Tài liệu này lưu lại **12 quyết định kiến trúc đã chốt** cho 
 ---
 
 ## ADR-002: Thu gọn LLM Provider về OpenRouter + Google AI Studio + MockAdapter
+
+> **Cập nhật ngày 07/12/2026.** [Hợp đồng gateway trong Product Intent](../PRODUCT_INTENT.md#gateway-inference) thay thế lựa chọn gateway và xác thực trong quyết định lịch sử bên dưới. Cấu hình chuẩn dùng chung `OPENROUTER_API_KEY`. Cognition giữ các profile OpenRouter. Expression mặc định dùng `google/gemma-4-31b-it`, với `google/gemma-4-26b-a4b-it` là tùy chọn. Hai chặng dùng Chat Completions. Pilot Decision dùng Decisions API qua adapter riêng. ONNX/hash tiếp tục chạy local. Google AI Studio chỉ được chọn rõ ràng cho thí nghiệm Expression hoặc embedding.
 
 - **Bối cảnh:** Cần giữ `Model Agnostic` qua `ModelAdapter`, nhưng hỗ trợ quá nhiều backend (Ollama, vLLM, gateway ngoài...) ngay ở V1 làm phình mã nguồn và phức tạp hóa kiểm thử.
 - **Quyết định:** Giữ **2 provider tích hợp thật** sau `ModelAdapter`: OpenRouter (OpenAI-Compatible) và Google AI Studio (`google-genai`). Giữ `MockAdapter` cho test offline/CI. API key và endpoint vẫn do backend cấu hình riêng theo provider.

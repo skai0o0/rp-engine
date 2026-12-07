@@ -307,8 +307,18 @@ export type ModelProfiles = {
     models: string[];
     api_key_configured: boolean;
   };
+  decision: {
+    active_model: string;
+    models: string[];
+    provider: string;
+    api_key_configured: boolean;
+  };
 };
-export type ModelSelection = { cognition_model: string; expression_model: string };
+export type ModelSelection = {
+  cognition_model: string;
+  expression_model: string;
+  decision_model: string;
+};
 export type WorldCreatePayload = {
   id: string;
   name: string;

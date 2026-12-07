@@ -125,6 +125,7 @@ class SessionCreate(Contract):
 class ModelProfilesUpdate(Contract):
     cognition_model: str = Field(min_length=1, max_length=120)
     expression_model: str = Field(min_length=1, max_length=120)
+    decision_model: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class GenreUpdateRequest(Contract):
@@ -396,4 +397,4 @@ class WrittenMessage(Contract):
 
 
 class ExpressionOutput(Contract):
-    messages: list[WrittenMessage] = Field(max_length=8)
+    messages: list[WrittenMessage] = Field(max_length=32)

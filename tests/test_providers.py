@@ -35,6 +35,7 @@ def config(monkeypatch):
         "RP_COGNITION_REASONING",
         "RP_COGNITION_PROMPT_VERSION",
         "RP_EXPRESSION_MODEL",
+        "RP_EXPRESSION_PROVIDER",
         "RP_EXPRESSION_OUTPUT",
         "RP_EXPRESSION_PROMPT_VERSION",
         "RP_PROVIDER_TIMEOUT_SECONDS",
@@ -80,11 +81,14 @@ def _mock_provider(*, router=None, google=None):
 
         return httpx.MockTransport(dispatch)
 
-    provider = build_provider(
-        "live",
-        openrouter_transport=recording_transport(router),
-        google_transport=recording_transport(google),
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        if google is not None:
+            patch.setenv("RP_EXPRESSION_PROVIDER", "google_ai_studio")
+        provider = build_provider(
+            "live",
+            openrouter_transport=recording_transport(router),
+            google_transport=recording_transport(google),
+        )
     return provider, captures
 
 
@@ -493,9 +497,31 @@ def test_deadline_does_not_retry(monkeypatch):
 
 
 def test_missing_explicit_ai_studio_key_does_not_use_ambient_key(monkeypatch):
+    monkeypatch.setenv("RP_EXPRESSION_PROVIDER", "google_ai_studio")
     monkeypatch.delenv("GOOGLE_AI_STUDIO_API_KEY")
     with pytest.raises(ProviderError, match="^provider_missing_credentials$"):
         build_provider("live")
+
+
+def test_default_live_expression_shares_openrouter_gateway_and_key(monkeypatch):
+    pytest.importorskip("openai")
+    monkeypatch.delenv("GOOGLE_AI_STUDIO_API_KEY")
+    monkeypatch.setenv("RP_EXPRESSION_MODEL", "google/gemma-4-31b-it")
+    response = _call_openrouter_response(
+        {"content": json.dumps(_MESSAGE)},
+        usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11, "cost": 0.000002},
+    )
+    provider, requests = _mock_provider(router=lambda _: httpx.Response(200, json=response))
+    reply = asyncio.run(provider.express({"steps": _MESSAGE["messages"]}))
+    assert reply.payload == _MESSAGE
+    assert reply.metrics["provider"] == "openrouter"
+    assert reply.metrics["model"] == "google/gemma-4-31b-it"
+    assert reply.metrics["cost"] == 0.000002
+    assert reply.metrics["total_tokens"] == 11
+    [request] = requests
+    assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+    assert request.headers["authorization"] == f"Bearer {_OPENROUTER_KEY}"
+    assert _json(request)["model"] == "google/gemma-4-31b-it"
 
 
 @pytest.mark.parametrize(

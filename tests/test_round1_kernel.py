@@ -4,6 +4,7 @@ import sqlite3
 from time import sleep
 from typing import get_args
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
@@ -180,6 +181,190 @@ def test_event_write_failure_rolls_back_all_events_and_snapshot(tmp_path):
         assert [event["kind"] for event in (opened, moved, said)] == ["open", "move", "say"]
         assert said["payload"]["caused_by"] == moved["id"]
         assert said["witnesses"] == ["user"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("listener_status", ["sleeping", "awake", "busy"])
+def test_d03_committed_speech_witnesses_follow_listener_status(tmp_path, listener_status):
+    class AliceReplyBackend(MockBackend):
+        async def cognize(self, context):
+            actors = [actor for actor in context["actors"] if actor["npc_id"] == "alice"]
+            return await super().cognize({**context, "actors": actors})
+
+    async def run():
+        store = Store(tmp_path / "speech-witnesses.sqlite3")
+        state = initial_state("golden")
+        state["positions"]["celine"] = state["positions"]["user"]
+        state["actor_status"]["celine"] = listener_status
+        session = store.create_session("golden", state)
+        sid, branch_id = session["id"], session["branch_id"]
+        service = TurnService(store, AliceReplyBackend())
+        claim = service.submit(
+            sid,
+            TurnRequest(
+                client_request_id="speech-witnesses",
+                expected_state_version=0,
+                branch_id=branch_id,
+                segments=[Segment(kind="say", target="alice", volume="normal", text="Chào Alice!")],
+            ),
+        )
+        await asyncio.gather(*service.tasks)
+
+        done = store.generation(sid, claim["id"])
+        assert done["status"] == "committed" and done["api_calls"] == 2
+        assert done["branch_id"] == branch_id and done["committed_version"] == 1
+        said, reply = store.list_events(sid, branch_id)
+        assert (said["kind"], said["actor_id"]) == ("say", "user")
+        assert (reply["kind"], reply["actor_id"]) == ("npc_say", "alice")
+        assert said["turn"] == reply["turn"] == 1
+        [step] = done["plan"]["expression"]["steps"]
+        assert step["step_id"] == reply["id"]
+
+        committed = store.session(sid)["state"]
+        assert committed["positions"]["celine"] == committed["positions"]["alice"]
+        assert committed["actor_status"]["celine"] == listener_status
+        audience = {"user"}
+        if listener_status == "awake":
+            audience.add("celine")
+        witnesses = audience | {"alice"}
+        assert set(said["witnesses"]) == witnesses
+        assert set(step["audience_ids"]) == audience
+        assert set(reply["witnesses"]) == witnesses
+        assert set(committed["memories"]["mem_t1_u1"]["witnesses"]) == witnesses
+        assert set(committed["memories"]["mem_t1_n1"]["witnesses"]) == witnesses
+        player_log, reply_log = committed["recent_log"]
+        assert (player_log["speaker_id"], reply_log["speaker_id"]) == ("user", "alice")
+        assert set(player_log["witnesses"]) == set(reply_log["witnesses"]) == witnesses
+
+        retry = service.submit(
+            sid,
+            RetryRequest(
+                client_request_id="retry-witnesses",
+                expected_state_version=1,
+                branch_id=branch_id,
+                mode="expression",
+            ),
+            retry_of=done["id"],
+        )
+        await asyncio.gather(*service.tasks)
+        regenerated = store.generation(sid, retry["id"])
+        assert regenerated["status"] == "committed" and regenerated["api_calls"] == 1
+        fork = regenerated["branch_id"]
+        assert fork != branch_id
+        assert regenerated["base_branch_id"] == branch_id and regenerated["base_version"] == 0
+        assert regenerated["committed_version"] == 1
+        retry_say, retry_reply = store.list_events(sid, fork)
+        assert (retry_say["id"], retry_reply["id"]) == (said["id"], reply["id"])
+        assert retry_say["branch_id"] == retry_reply["branch_id"] == fork
+        assert set(retry_say["witnesses"]) == set(retry_reply["witnesses"]) == witnesses
+        fork_state = store.session(sid)["state"]
+        assert set(fork_state["memories"]["mem_t1_n1"]["witnesses"]) == witnesses
+        assert store.list_events(sid, branch_id) == [said, reply]
+        assert store.switch(sid, branch_id, fork, 1)["state"] == committed
+
+    asyncio.run(run())
+
+
+def test_d03_unsafe_legacy_audience_requires_replanning_on_new_branch(tmp_path):
+    class CaptureWriter(MockBackend):
+        def __init__(self):
+            super().__init__()
+            self.audiences = []
+
+        async def express(self, context):
+            self.audiences.append([step["audience_ids"] for step in context["steps"]])
+            return await super().express(context)
+
+    async def run():
+        path = tmp_path / "legacy-audience.sqlite3"
+        store = Store(path)
+        state = initial_state("golden")
+        state["positions"]["celine"] = state["positions"]["user"]
+        state["actor_status"]["celine"] = "sleeping"
+        session = store.create_session("golden", state)
+        sid, root = session["id"], session["branch_id"]
+        service = TurnService(store, MockBackend())
+        claim = service.submit(
+            sid,
+            TurnRequest(
+                client_request_id="original-speech",
+                expected_state_version=0,
+                branch_id=root,
+                segments=[Segment(kind="say", target="alice", volume="normal", text="Chào Alice!")],
+            ),
+        )
+        await asyncio.gather(*service.tasks)
+        original = store.generation(sid, claim["id"])
+        assert original["status"] == "committed" and original["api_calls"] == 2
+        old_state = store.session(sid)["state"]
+        old_messages = store.session(sid)["messages"]
+        old_events = store.list_events(sid, root)
+
+        # Reproduce the audience list stored by a pre-D03 Expression plan.
+        old_plan = original["plan"]
+        old_plan["expression"].pop("reply_perception_version", None)
+        [legacy_step] = old_plan["expression"]["steps"]
+        legacy_step["audience_ids"] = ["user", "celine"]
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "UPDATE generations SET plan = ? WHERE id = ?",
+                (json.dumps(old_plan), original["id"]),
+            )
+
+        store = Store(path)
+        store.recover()
+        backend = CaptureWriter()
+        service = TurnService(store, backend)
+        retry = service.submit(
+            sid,
+            RetryRequest(
+                client_request_id="retry-speech",
+                expected_state_version=1,
+                branch_id=root,
+                mode="expression",
+            ),
+            retry_of=original["id"],
+        )
+        await asyncio.gather(*service.tasks)
+        rejected = store.generation(sid, retry["id"])
+        assert rejected["status"] == "failed" and rejected["api_calls"] == 0
+        assert rejected["error"] == "retry_unavailable"
+        assert backend.audiences == []
+        assert store.session(sid)["branch_id"] == root
+        assert store.session(sid)["version"] == 1
+        assert store.list_events(sid, root) == old_events
+
+        recovery = service.submit(
+            sid,
+            RetryRequest(
+                client_request_id="replan-speech",
+                expected_state_version=1,
+                branch_id=root,
+                mode="full",
+            ),
+            retry_of=original["id"],
+        )
+        await asyncio.gather(*service.tasks)
+        done = store.generation(sid, recovery["id"])
+        assert done["status"] == "committed" and done["api_calls"] == 2
+        fork = done["branch_id"]
+        assert fork != root and done["base_branch_id"] == root and done["base_version"] == 0
+        assert done["committed_version"] == 1
+        assert backend.audiences == [[["user"]]]
+        said, reply = store.list_events(sid, fork)
+        assert (said["kind"], reply["kind"]) == ("say", "npc_say")
+        assert said["branch_id"] == reply["branch_id"] == fork
+        assert set(said["witnesses"]) == set(reply["witnesses"]) == {"user", "alice"}
+
+        reopened = Store(path)
+        reopened.recover()
+        fork_state = reopened.session(sid)["state"]
+        assert set(fork_state["memories"]["mem_t1_n1"]["witnesses"]) == {"user", "alice"}
+        assert reopened.list_events(sid, root) == old_events
+        assert reopened.generation(sid, original["id"])["plan"] == old_plan
+        source = reopened.switch(sid, root, fork, 1)
+        assert source["state"] == old_state and source["messages"] == old_messages
 
     asyncio.run(run())
 

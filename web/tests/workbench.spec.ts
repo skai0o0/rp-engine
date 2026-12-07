@@ -450,7 +450,7 @@ test("creator studio model settings, create/play/delete custom world, and respon
   }
 });
 
-test("creator studio saves both model profiles for the next generation and restores them on reload", async ({ page, request }) => {
+test("creator studio saves three independent model profiles and restores them on reload", async ({ page, request }) => {
   const path = "/api/v1/models/profiles";
   const initial = await request.get(path);
   expect(initial.ok()).toBe(true);
@@ -458,30 +458,43 @@ test("creator studio saves both model profiles for the next generation and resto
   const original = {
     cognition_model: profiles.cognition.active_model,
     expression_model: profiles.expression.active_model,
+    decision_model: profiles.decision.active_model,
   };
   const chosen = {
     cognition_model: (profiles.cognition.models as string[]).find((model) => model !== original.cognition_model)!,
     expression_model: (profiles.expression.models as string[]).find((model) => model !== original.expression_model)!,
+    decision_model: original.decision_model === "typesafe/jev-1.14" ? "cloudflare/clef-flash" : "typesafe/jev-1.14",
   };
   const studio = page.locator("dialog.studio-dialog");
   async function openModels() {
     await page.getByRole("button", { name: "Creator Studio" }).click();
     await studio.getByRole("tab", { name: "Cấu hình Model" }).click();
   }
-
-  try {
-    await open(page, "golden");
-    await openModels();
-    await studio.getByLabel("Model Cognition").selectOption(chosen.cognition_model);
-    await studio.getByLabel("Model Expression").selectOption(chosen.expression_model);
+  async function saveModels(selection: typeof original) {
     const savedResponse = page.waitForResponse((response) =>
       response.url().endsWith(path) && response.request().method() === "POST"
     );
     await studio.getByRole("button", { name: "Lưu cấu hình model" }).click();
     const saved = await savedResponse;
     expect(saved.ok()).toBe(true);
-    expect(saved.request().postDataJSON()).toEqual(chosen);
+    expect(saved.request().postDataJSON()).toEqual(selection);
     await expect(studio.getByRole("status")).toHaveText("Đã lưu cấu hình model.");
+  }
+
+  try {
+    await open(page, "golden");
+    await openModels();
+    const decision = studio.getByLabel("Model Decision");
+    await expect(decision).toHaveValue(original.decision_model);
+    await expect(studio.getByRole("button", { name: "Lưu cấu hình model" })).toBeDisabled();
+    await decision.selectOption(chosen.decision_model);
+    await saveModels({ ...original, decision_model: chosen.decision_model });
+    await expect(studio.getByLabel("Model Cognition")).toHaveValue(original.cognition_model);
+    await expect(studio.getByLabel("Model Expression")).toHaveValue(original.expression_model);
+
+    await studio.getByLabel("Model Cognition").selectOption(chosen.cognition_model);
+    await studio.getByLabel("Model Expression").selectOption(chosen.expression_model);
+    await saveModels(chosen);
 
     const invalid = await request.post(path, { data: { ...chosen, expression_model: "fake-model-canary" } });
     expect(invalid.status()).toBe(422);
@@ -494,6 +507,7 @@ test("creator studio saves both model profiles for the next generation and resto
     await openModels();
     await expect(studio.getByLabel("Model Cognition")).toHaveValue(chosen.cognition_model);
     await expect(studio.getByLabel("Model Expression")).toHaveValue(chosen.expression_model);
+    await expect(decision).toHaveValue(chosen.decision_model);
     await studio.getByRole("button", { name: "Đóng" }).click();
     await sample(page, 0);
     await page.getByRole("button", { name: "Gửi lượt", exact: true }).click();

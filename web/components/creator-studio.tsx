@@ -53,6 +53,7 @@ function ModelProfileSettings() {
       setDraft({
         cognition_model: data.cognition.active_model,
         expression_model: data.expression.active_model,
+        decision_model: data.decision.active_model,
       });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setLoadingError(errorCopy(error));
@@ -74,7 +75,8 @@ function ModelProfileSettings() {
   if (!profiles || !draft) return <p className="helper" role="status">Đang tải cấu hình model…</p>;
 
   const changed = draft.cognition_model !== profiles.cognition.active_model ||
-    draft.expression_model !== profiles.expression.active_model;
+    draft.expression_model !== profiles.expression.active_model ||
+    draft.decision_model !== profiles.decision.active_model;
 
   async function save(selection: ModelSelection) {
     setSaving(true);
@@ -86,6 +88,7 @@ function ModelProfileSettings() {
       setDraft({
         cognition_model: data.cognition.active_model,
         expression_model: data.expression.active_model,
+        decision_model: data.decision.active_model,
       });
       setSaved(true);
     } catch (error) {
@@ -107,10 +110,13 @@ function ModelProfileSettings() {
       {profiles.mode === "mock" && (
         <p className="helper">Chế độ mô phỏng ghi model đã chọn vào số liệu lượt và chạy hoàn toàn cục bộ.</p>
       )}
-      {(["cognition", "expression"] as const).map((role) => {
+      {([
+        ["cognition", "Cognition"],
+        ["expression", "Expression"],
+        ["decision", "Decision"],
+      ] as const).map(([role, label]) => {
         const profile = profiles[role];
         const field = `${role}_model` as const;
-        const label = role === "cognition" ? "Cognition" : "Expression";
         return (
           <div className="stage-metric-card" key={role}>
             <label htmlFor={`studio-${field}`} className="field-label">Model {label}</label>
@@ -126,7 +132,8 @@ function ModelProfileSettings() {
             </div>
             <p className="helper">
               {role === "cognition" && `Reasoning ${profiles.cognition.reasoning} · `}
-              Output {profile.output_mode} · Khóa API {profile.api_key_configured ? "đã cấu hình" : "chưa cấu hình"}
+              {role === "decision" ? `Nhà cung cấp ${profiles.decision.provider} · ` : `Output ${profiles[role].output_mode} · `}
+              Khóa API {profile.api_key_configured ? "đã cấu hình" : "chưa cấu hình"}
             </p>
           </div>
         );

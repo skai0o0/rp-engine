@@ -20,6 +20,7 @@ from .acc import (
     normalize_acc_config,
     preview_acc_context,
 )
+from .action_queue import ActionQueueConfig
 from .assets import delete_asset, get_asset_file, list_assets, register_asset
 from .config import load_engine_config, policy_versions_summary
 from .contracts import (
@@ -44,6 +45,7 @@ from .contracts import (
     WorldImportRequest,
     WorldPublishRequest,
 )
+from .decision_provider import DecisionProvider
 from .entities import EntityProposalError, validate_imported_entities
 from .knowledge import get_knowledge_status, is_valid_genre
 from .memory import embedding_status
@@ -52,12 +54,16 @@ from .presentation import build_presentation_view, build_replay_frames
 from .providers import (
     COGNITION_MODELS,
     COGNITION_REASONING,
+    DECISION_MODELS,
     EXPRESSION_MODELS,
     HostedProvider,
     ModelProfile,
     active_model_profiles,
     build_provider,
+    configured_decision_model,
     configured_model_profiles,
+    expression_selection,
+    provider_key,
     resolve_prompt_versions,
 )
 from .service import (
@@ -117,6 +123,8 @@ def create_app(
     mode: str | None = None,
     backend: Backend | None = None,
     deadline: float | None = None,
+    action_queue: ActionQueueConfig | None = None,
+    decision_provider: DecisionProvider | None = None,
     allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]"),
 ) -> FastAPI:
     @asynccontextmanager
@@ -142,13 +150,21 @@ def create_app(
             else configured_model_profiles()
         )
 
-        def resolve_model_profiles() -> tuple[ModelProfile, ModelProfile]:
-            return active_model_profiles(defaults, store.model_selection())
+        default_decision = (
+            adapter.decision_model if isinstance(adapter, HostedProvider)
+            else configured_decision_model()
+        )
+
+        def resolve_model_profiles() -> tuple[ModelProfile, ModelProfile, str]:
+            stored = store.model_selection()
+            cognition, expression = active_model_profiles(defaults, stored)
+            decision = stored[2] if stored and stored[2] in DECISION_MODELS else default_decision
+            return cognition, expression, decision
 
         def backend_for_turn() -> Backend:
-            cognition, expression = resolve_model_profiles()
+            cognition, expression, decision = resolve_model_profiles()
             if isinstance(adapter, HostedProvider):
-                return replace(adapter, cognition=cognition, expression=expression)
+                return replace(adapter, cognition=cognition, expression=expression, decision_model=decision)
             return MockBackend((cognition.model, expression.model))
 
         timeout = (
@@ -156,8 +172,14 @@ def create_app(
         )
         if not 0 < timeout <= 300:
             raise RuntimeError("RP_GENERATION_DEADLINE must be between 0 and 300 seconds")
+        queue = action_queue
+        if queue is None and backend is None:
+            queue = ActionQueueConfig(
+                generalized=True,
+                decision_timeout_seconds=float(os.getenv("RP_DECISION_TIMEOUT_SECONDS", "8")),
+                max_decision_requests=int(os.getenv("RP_MAX_DECISION_REQUESTS", "8")),
+            )
         app.state.mode = selected
-        app.state.model_defaults = defaults
         app.state.resolve_model_profiles = resolve_model_profiles
         app.state.service = TurnService(
             store,
@@ -166,6 +188,8 @@ def create_app(
             backend_for_turn=backend_for_turn
             if isinstance(adapter, HostedProvider) or backend is None
             else None,
+            action_queue=queue,
+            decision_provider=decision_provider,
         )
         try:
             yield
@@ -247,7 +271,7 @@ def create_app(
             "api_budget": load_engine_config()["api_budget"],
         }
 
-    def model_profiles_view(cognition: ModelProfile, expression: ModelProfile) -> dict:
+    def model_profiles_view(cognition: ModelProfile, expression: ModelProfile, decision: str) -> dict:
         prompt_versions = resolve_prompt_versions(cognition, expression)
         return {
             "mode": app.state.mode,
@@ -258,14 +282,22 @@ def create_app(
                 "prompt_version": prompt_versions["cognition"],
                 "models": list(COGNITION_MODELS),
                 "reasoning_support": {k: sorted(v) for k, v in COGNITION_REASONING.items()},
-                "api_key_configured": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
+                "api_key_configured": bool(provider_key(cognition.provider)),
+                "provider": cognition.provider,
             },
             "expression": {
                 "active_model": expression.model,
                 "output_mode": expression.output_mode,
                 "prompt_version": prompt_versions["expression"],
                 "models": list(EXPRESSION_MODELS),
-                "api_key_configured": bool(os.getenv("GOOGLE_AI_STUDIO_API_KEY", "").strip()),
+                "api_key_configured": bool(provider_key(expression.provider)),
+                "provider": expression.provider,
+            },
+            "decision": {
+                "active_model": decision,
+                "models": list(DECISION_MODELS),
+                "api_key_configured": bool(provider_key("openrouter")),
+                "provider": "openrouter",
             },
         }
 
@@ -282,14 +314,15 @@ def create_app(
     ):
         if scope == "player" or not _scope_allowed(scope):
             return error_response("scope_forbidden", 403)
-        selection = (body.cognition_model, body.expression_model)
+        selection = (body.cognition_model, expression_selection(body.expression_model))
         if (
             body.cognition_model not in COGNITION_MODELS
-            or body.expression_model not in EXPRESSION_MODELS
+            or selection[1] not in EXPRESSION_MODELS
+            or (body.decision_model is not None and body.decision_model not in DECISION_MODELS)
         ):
             return error_response("invalid_model_profile", 422)
-        app.state.service.store.set_model_selection(*selection)
-        return model_profiles_view(*active_model_profiles(app.state.model_defaults, selection))
+        app.state.service.store.set_model_selection(*selection, body.decision_model)
+        return model_profiles_view(*app.state.resolve_model_profiles())
 
     @app.get(router + "/worlds")
     async def read_worlds():

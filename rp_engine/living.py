@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from itertools import pairwise
 from typing import Any
 
@@ -80,18 +81,21 @@ def set_speaker_cooldown(state: dict[str, Any], npc_id: str, cooldown_seconds: i
 
 def refresh_attention(world: dict, state: dict) -> None:
     """Reset transient focus from each actor's current task, alertness and fatigue."""
-    attention = state.setdefault("attention", {})
     for npc_id in world["actors"]:
-        status = state["actor_status"].get(npc_id, "awake")
-        task = state["activity_tasks"].get(npc_id) or {}
-        active = task.get("status") == "running"
-        fatigue = float((state.get("needs", {}).get(npc_id) or {}).get("fatigue", 0.0))
-        attention[npc_id] = {
-            "primary_focus": task.get("id") if active else None,
-            "alertness": round(0.0 if status == "sleeping" else max(0.2, 0.9 - fatigue * 0.7), 3),
-            "distraction": round(float(task.get("priority", 0.5)) * 0.75 if active else 0.0, 3),
-            "engagement": 0.0,
-        }
+        refresh_actor_attention(state, npc_id)
+
+
+def refresh_actor_attention(state: dict, npc_id: str) -> None:
+    status = state["actor_status"].get(npc_id, "awake")
+    task = state["activity_tasks"].get(npc_id) or {}
+    active = task.get("status") == "running"
+    fatigue = float((state.get("needs", {}).get(npc_id) or {}).get("fatigue", 0.0))
+    state.setdefault("attention", {})[npc_id] = {
+        "primary_focus": task.get("id") if active else None,
+        "alertness": round(0.0 if status == "sleeping" else max(0.2, 0.9 - fatigue * 0.7), 3),
+        "distraction": round(float(task.get("priority", 0.5)) * 0.75 if active else 0.0, 3),
+        "engagement": 0.0,
+    }
 
 
 def attend_event(
@@ -107,13 +111,17 @@ def attend_event(
     return True
 
 
-def advance_narrative(world: dict, state: dict, previous_seconds: int, events: list[dict]) -> dict | None:
+def advance_narrative(
+    world: dict, state: dict, previous_seconds: int, events: list[dict]
+) -> dict | None:
     """Release one due, authored opportunity in the current scene without choosing NPC actions."""
     director = state.setdefault("narrative", {"recent_actions": [], "opened": {}})
     now = state["clock_seconds"]
     location = state["positions"][world["player"]["id"]]
     recent = director["recent_actions"]
-    recent.extend(f"{location}:{event['kind']}" for event in events if event["outcome"] != "not_performed")
+    recent.extend(
+        f"{location}:{event['kind']}" for event in events if event["outcome"] != "not_performed"
+    )
     del recent[:-12]
     unresolved = sum(
         question.get("status") == "open"
@@ -124,9 +132,12 @@ def advance_narrative(world: dict, state: dict, previous_seconds: int, events: l
     repetition = round(1.0 - len(set(recent)) / max(1, len(recent)), 3) if recent else 0.0
     tension = max((rel.get("anger", 0.0) for rel in state["relationships"].values()), default=0.0)
     director["signals"] = {
-        "conflict": conflict, "tension": tension, "unresolved": unresolved,
+        "conflict": conflict,
+        "tension": tension,
+        "unresolved": unresolved,
         "pacing": max(0, now - director.get("last_opened_at", previous_seconds)),
-        "novelty": round(1.0 - repetition, 3), "repetition": repetition,
+        "novelty": round(1.0 - repetition, 3),
+        "repetition": repetition,
     }
     for opportunity in world.get("narrative_opportunities") or []:
         opportunity_id = opportunity["id"]
@@ -145,7 +156,16 @@ def advance_narrative(world: dict, state: dict, previous_seconds: int, events: l
     return None
 
 
-def advance_living_world(world: dict, state: dict, previous_seconds: int) -> None:
+LivingEventObserver = Callable[[str, str, dict], None]
+
+
+def advance_living_world(
+    world: dict,
+    state: dict,
+    previous_seconds: int,
+    *,
+    observe: LivingEventObserver | None = None,
+) -> None:
     """Advance scheduled world events and DES Activity state machines at turn boundaries (§21)."""
     ensure_living_state(world, state)
     activities_cfg = world.get("activities") or []
@@ -160,6 +180,7 @@ def advance_living_world(world: dict, state: dict, previous_seconds: int) -> Non
     for npc_id, task in tasks.items():
         if not isinstance(task, dict):
             continue
+        was_completed = task.get("status") == "completed"
         if task.get("status") == "running" and delta_s > 0:
             task["accumulated_s"] = int(task.get("accumulated_s", 0)) + delta_s
         dur = int(task.get("duration_s", 0))
@@ -173,6 +194,8 @@ def advance_living_world(world: dict, state: dict, previous_seconds: int) -> Non
                 if task["accumulated_s"] >= dur and task.get("status") == "running":
                     task["status"] = "completed"
         if task.get("status") == "completed":
+            if observe and not was_completed:
+                observe("living_activity_completed", npc_id, {})
             queue = task.get("queue") or []
             if queue:
                 nxt = queue.pop(0)
@@ -189,6 +212,8 @@ def advance_living_world(world: dict, state: dict, previous_seconds: int) -> Non
                     "queue": queue,
                 }
                 activities[npc_id] = tasks[npc_id]["label"]
+                if observe:
+                    observe("living_activity_started", npc_id, {})
 
     # 2. Apply due scheduled world activities/routes.
     for entry in activities_cfg:
@@ -204,8 +229,13 @@ def advance_living_world(world: dict, state: dict, previous_seconds: int) -> Non
                 if not _passage_open(world, state, src, dst):
                     break
                 positions[npc_id] = dst
+                if observe:
+                    observe("living_move", npc_id, {"from_location": src, "target_id": dst})
         if "status" in entry:
+            changed = actor_status.get(npc_id, "awake") != entry["status"]
             actor_status[npc_id] = entry["status"]
+            if observe and changed:
+                observe("living_status_changed", npc_id, {})
         if "activity" in entry:
             label = str(entry["activity"])
             activities[npc_id] = label
@@ -223,6 +253,10 @@ def advance_living_world(world: dict, state: dict, previous_seconds: int) -> Non
                 "interruptible": bool(entry.get("interruptible", True)),
                 "queue": existing_queue,
             }
+            if observe:
+                observe("living_activity_started", npc_id, {})
+                if tasks[npc_id]["status"] == "completed":
+                    observe("living_activity_completed", npc_id, {})
 
 
 def update_goals(world: dict, state: dict) -> None:

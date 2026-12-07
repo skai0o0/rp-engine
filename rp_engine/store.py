@@ -23,7 +23,8 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS model_selection (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     cognition_model TEXT NOT NULL,
-    expression_model TEXT NOT NULL
+    expression_model TEXT NOT NULL,
+    decision_model TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
@@ -154,6 +155,9 @@ class Store:
                     )
                 if "title" not in sess_cols:
                     db.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                model_cols = {row["name"] for row in db.execute("PRAGMA table_info(model_selection)")}
+                if "decision_model" not in model_cols:
+                    db.execute("ALTER TABLE model_selection ADD COLUMN decision_model TEXT")
 
     def _open(self) -> sqlite3.Connection:
         db = sqlite3.connect(
@@ -178,21 +182,25 @@ class Store:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
 
-    def model_selection(self) -> tuple[str, str] | None:
+    def model_selection(self) -> tuple[str, str, str | None] | None:
         with self._transaction() as db:
             row = db.execute(
-                "SELECT cognition_model, expression_model FROM model_selection WHERE singleton = 1"
+                "SELECT cognition_model, expression_model, decision_model "
+                "FROM model_selection WHERE singleton = 1"
             ).fetchone()
-        return (row["cognition_model"], row["expression_model"]) if row is not None else None
+        return tuple(row) if row is not None else None
 
-    def set_model_selection(self, cognition_model: str, expression_model: str) -> None:
+    def set_model_selection(
+        self, cognition_model: str, expression_model: str, decision_model: str | None = None
+    ) -> None:
         with self._transaction(write=True) as db:
             db.execute(
-                """INSERT INTO model_selection(singleton, cognition_model, expression_model)
-                   VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET
+                """INSERT INTO model_selection(singleton, cognition_model, expression_model, decision_model)
+                   VALUES (1, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET
                    cognition_model = excluded.cognition_model,
-                   expression_model = excluded.expression_model""",
-                (cognition_model, expression_model),
+                   expression_model = excluded.expression_model,
+                   decision_model = COALESCE(excluded.decision_model, model_selection.decision_model)""",
+                (cognition_model, expression_model, decision_model),
             )
 
     @staticmethod
@@ -517,6 +525,7 @@ class Store:
                             "retry_unavailable", 409, "No saved plan available for retry."
                         )
                     plan = source["plan"]
+                    cognition_checkpoint = source["cognition_checkpoint"]
                 elif retry_mode == "decision":
                     cognition_checkpoint = source["cognition_checkpoint"]
                     if cognition_checkpoint is None and (
