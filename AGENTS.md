@@ -2,6 +2,14 @@
 
 Áp dụng trong repository này. [PRODUCT_INTENT.md](PRODUCT_INTENT.md) là tài liệu định hướng sản phẩm. [PRODUCT_INTENT_AUDIT.md](PRODUCT_INTENT_AUDIT.md) và [SPEC_DEVIATIONS.md](SPEC_DEVIATIONS.md) ghi nhận bằng chứng tại mốc audit. Khi nhận việc mới, lấy thêm bằng chứng từ source và runtime hiện hành.
 
+## Điều phối mặc định
+
+- Technical Lead giữ Product Intent và kiến trúc, phân tích yêu cầu, chia việc, chốt điều kiện nghiệm thu, điều phối dependency, review diff và kiểm thử độc lập. Lead có thể sửa tài liệu, cấu hình nhỏ và thao tác đơn giản. Giao implementation lớn cho Engineer đúng chuyên môn.
+- Engine Engineer phụ trách Cognition, Decision, Expression, simulation, queue, state, quyền nhận thức, knowledge, belief, memory, provider và hiệu năng. Frontend Engineer phụ trách Workbench, Adventure, Story, client state, timeline và Inspector. QA Engineer kiểm thử độc lập, dựng đối chứng và phát hiện sai lệch Product Intent.
+- Tiếp tục phiên của đúng ba Engineer hiện có. Chạy song song việc độc lập. Gửi yêu cầu sửa vào chính phiên agent phụ trách. Chỉ tạo agent khi thực sự cần và ghi lý do.
+- Giữ nguyên Workbench playtest và dữ liệu của người chơi. Development dùng branch/worktree, SQLite và port riêng. Bảo toàn toàn bộ thay đổi chưa commit trước khi tạo worktree. Trong lúc chưa cách ly, chỉ audit đọc và chuẩn bị test. Giữ khóa và ngân sách live bên ngoài development. Chờ Product Owner duyệt trước khi merge, triển khai, restart hoặc thay đổi môi trường playtest.
+- Ghi nhiệm vụ, bằng chứng, quyết định và blocker trong PROJECT_STATE.md, PLAYTEST_ISSUES.md và DECISION_LOG.md. Dùng cùng generation, branch và version để tái hiện trên dữ liệu đã tách riêng, rồi giao QA xác minh độc lập.
+
 ## Khi nhận việc
 
 - Đọc task brief và truy đường gọi thực tế trước khi sửa. Kiểm tra API/app entry point, world/sample, checkpoint và test sát với hành vi đang làm.
